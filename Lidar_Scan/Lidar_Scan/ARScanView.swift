@@ -89,6 +89,15 @@ struct ARScanView: UIViewRepresentable {
                 return
             }
 
+            // only care about stuff close in front of the camera, not the
+            // whole room behind whatever object we're scanning
+            let minDistance: Float = 0.15
+            let maxDistance: Float = 0.8
+            guard centerDepth >= minDistance && centerDepth <= maxDistance else {
+                print("center point dropped, out of range: \(centerDepth)m")
+                return
+            }
+
             print("center depth: \(centerDepth)m, confidence: \(centerConfidence.rawValue)")
         }
     }
