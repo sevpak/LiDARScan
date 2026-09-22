@@ -54,10 +54,18 @@ struct ARScanView: UIViewRepresentable {
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
             frameCount += 1
             // only bother every 3rd frame, don't need every single one
-            guard frameCount % 3 == 0, let depthMap = frame.sceneDepth?.depthMap else { return }
+            guard frameCount % 3 == 0,
+                  let sceneDepth = frame.sceneDepth,
+                  let confidenceMap = sceneDepth.confidenceMap else { return }
+
+            let depthMap = sceneDepth.depthMap
 
             CVPixelBufferLockBaseAddress(depthMap, .readOnly)
-            defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
+            CVPixelBufferLockBaseAddress(confidenceMap, .readOnly)
+            defer {
+                CVPixelBufferUnlockBaseAddress(depthMap, .readOnly)
+                CVPixelBufferUnlockBaseAddress(confidenceMap, .readOnly)
+            }
 
             let width = CVPixelBufferGetWidth(depthMap)
             let height = CVPixelBufferGetHeight(depthMap)
@@ -68,7 +76,20 @@ struct ARScanView: UIViewRepresentable {
             let centerRow = baseAddress.advanced(by: (height / 2) * bytesPerRow)
             let centerDepth = centerRow.assumingMemoryBound(to: Float32.self)[width / 2]
 
-            print("center depth: \(centerDepth)m") // should go up/down as you move the phone
+            // confidence map is one byte per pixel, same width/height as depth
+            let confidenceBytesPerRow = CVPixelBufferGetBytesPerRow(confidenceMap)
+            guard let confidenceBase = CVPixelBufferGetBaseAddress(confidenceMap) else { return }
+            let confidenceRow = confidenceBase.advanced(by: (height / 2) * confidenceBytesPerRow)
+            let centerConfidenceRaw = confidenceRow.assumingMemoryBound(to: UInt8.self)[width / 2]
+            let centerConfidence = ARConfidenceLevel(rawValue: Int(centerConfidenceRaw)) ?? .low
+
+            // low confidence basically just means noise, skip it
+            guard centerConfidence != .low else {
+                print("center point dropped, low confidence")
+                return
+            }
+
+            print("center depth: \(centerDepth)m, confidence: \(centerConfidence.rawValue)")
         }
     }
 }
