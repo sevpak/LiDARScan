@@ -120,7 +120,14 @@ struct ARScanView: UIViewRepresentable {
             let pixel = simd_float3(Float(width / 2), Float(height / 2), 1)
             let cameraSpacePoint = intrinsics.inverse * pixel * centerDepth
 
-            print("center depth: \(centerDepth)m, confidence: \(centerConfidence.rawValue), camera space point: \(cameraSpacePoint)")
+            // step 4b: move the point out of camera space and into world
+            // space, so it lands in the same coordinate system no matter
+            // where the phone is when it sees this point
+            let cameraSpacePoint4 = simd_float4(cameraSpacePoint, 1)
+            let worldSpacePoint4 = frame.camera.transform * cameraSpacePoint4
+            let worldSpacePoint = simd_float3(worldSpacePoint4.x, worldSpacePoint4.y, worldSpacePoint4.z)
+
+            print("center depth: \(centerDepth)m, confidence: \(centerConfidence.rawValue), world point: \(worldSpacePoint)")
         }
     }
 }
