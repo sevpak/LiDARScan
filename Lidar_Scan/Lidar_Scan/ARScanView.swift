@@ -8,6 +8,7 @@
 import SwiftUI
 import ARKit
 import RealityKit
+import simd
 
 /// Bridges a UIKit `ARView` into SwiftUI. Runs a world-tracking session with
 /// LIDAR scene reconstruction and draws the reconstructed mesh as an overlay.
@@ -98,7 +99,28 @@ struct ARScanView: UIViewRepresentable {
                 return
             }
 
-            print("center depth: \(centerDepth)m, confidence: \(centerConfidence.rawValue)")
+            // step 4a: turn the pixel + depth into a point relative to the
+            // camera, using the lens math (intrinsics). not in world space
+            // yet, that's the next step
+
+            // intrinsics are calibrated for the full color camera image, not
+            // the smaller depth map, so scale them down to match or the math
+            // is wrong. found this out from a bug, center pixel was giving a
+            // big x/y offset instead of landing near zero like it should
+            let imageResolution = frame.camera.imageResolution
+            let scaleX = Float(width) / Float(imageResolution.width)
+            let scaleY = Float(height) / Float(imageResolution.height)
+
+            var intrinsics = frame.camera.intrinsics
+            intrinsics.columns.0.x *= scaleX // focal length x
+            intrinsics.columns.1.y *= scaleY // focal length y
+            intrinsics.columns.2.x *= scaleX // optical center x
+            intrinsics.columns.2.y *= scaleY // optical center y
+
+            let pixel = simd_float3(Float(width / 2), Float(height / 2), 1)
+            let cameraSpacePoint = intrinsics.inverse * pixel * centerDepth
+
+            print("center depth: \(centerDepth)m, confidence: \(centerConfidence.rawValue), camera space point: \(cameraSpacePoint)")
         }
     }
 }
