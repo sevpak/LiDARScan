@@ -33,3 +33,20 @@ Scan an object and export an OBJ/STL that opens at the right scale in both Blend
 - Scan library and viewing old scans in the app
 - High fidelity models or perfect color
 - The AR projection stretch goal. That is a separate track, only if there is time.
+
+## Update 9/21
+
+Tried swapping the mesh wireframe debug overlay for ARKit's built in feature points, thinking dots would give better visual feedback than a wireframe covering the whole room. Didn't work out.
+
+Turns out `.showFeaturePoints` is the wrong tool. It's deprecated, it's meant for VIO tracking not scan visualization, the points are transient and get re-detected each frame instead of accumulating, and the dot shape/size isn't something you can control since it's just a debug flag on `ARView`, not a real API.
+
+To get what I actually want (dots that persist and get denser as you pan around, rendered as spheres) I need to build it myself:
+
+- Pull real depth data per frame from `ARFrame.sceneDepth`, not feature points
+- Unproject depth pixels to world space points using camera intrinsics and pose
+- Filter by confidence and by distance range, so the wall behind the object doesn't get scanned in with it
+- Keep my own growing point store across frames instead of relying on ARKit to remember anything
+- Voxel downsample so re-scanning the same spot doesn't just pile up duplicate points forever
+- Render with instanced spheres instead of a debug overlay
+
+This is basically a live, rough version of step 3 (frame recorder: depth, confidence, pose) plus a cheap accumulate/downsample step, so it's not really a detour from the plan. Also confirmed the current mesh overlay was never being saved to disk, it's just a live in memory visualization that disappears when the app closes.
