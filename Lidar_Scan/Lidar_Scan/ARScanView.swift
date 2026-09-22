@@ -23,8 +23,9 @@ struct ARScanView: UIViewRepresentable {
         }
         config.environmentTexturing = .automatic
 
-        // Wireframe overlay of the reconstructed mesh — proof the scan is working.
-        arView.debugOptions.insert(.showSceneUnderstanding)
+        // Point-cloud overlay instead of mesh wireframe — dots filling the
+        // scanned surface read better as capture feedback than a wireframe.
+        arView.debugOptions.insert(.showFeaturePoints)
 
         arView.session.run(config)
         return arView
