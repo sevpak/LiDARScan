@@ -23,6 +23,12 @@ struct ARScanView: UIViewRepresentable {
         }
         config.environmentTexturing = .automatic
 
+        // sceneReconstruction alone doesn't hand us frame.sceneDepth, need
+        // to turn that on separately or it's just nil the whole time
+        if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
+            config.frameSemantics.insert(.sceneDepth)
+        }
+
         // Point-cloud overlay instead of mesh wireframe—dots filling the
         // scanned surface read better as capture feedback than a wireframe.
         arView.debugOptions.insert(.showFeaturePoints)
