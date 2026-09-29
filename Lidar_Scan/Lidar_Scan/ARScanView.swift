@@ -48,9 +48,14 @@ struct ARScanView: UIViewRepresentable {
     class Coordinator: NSObject, ARSessionDelegate {
         private var frameCount = 0
 
-        // every point kept so far, in world space. just grows forever for
-        // now, voxel dedupe is the next step
+        // every point kept so far, in world space
         private var points: [simd_float3] = []
+
+        // splits the world into little cubes and remembers which ones
+        // already have a point, so holding the phone still or rescanning
+        // the same spot doesn't keep piling duplicates into points
+        private var filledVoxels = Set<simd_int3>()
+        private let voxelSize: Float = 0.005 // 5mm
 
         // only look at every 4th pixel each way, so ~3k pixels per frame
         // instead of all ~49k. turn this down later for a denser cloud
@@ -132,7 +137,14 @@ struct ARScanView: UIViewRepresentable {
                     // move it into world space so it lands in the same
                     // coordinate system no matter where the phone is
                     let worldSpacePoint4 = cameraTransform * simd_float4(cameraSpacePoint, 1)
-                    points.append(simd_float3(worldSpacePoint4.x, worldSpacePoint4.y, worldSpacePoint4.z))
+                    let worldSpacePoint = simd_float3(worldSpacePoint4.x, worldSpacePoint4.y, worldSpacePoint4.z)
+
+                    // which cube this point falls in. insert returns false
+                    // if that cube already had a point, so skip it
+                    let voxel = simd_int3(floor(worldSpacePoint / voxelSize))
+                    guard filledVoxels.insert(voxel).inserted else { continue }
+
+                    points.append(worldSpacePoint)
                     added += 1
                 }
             }
