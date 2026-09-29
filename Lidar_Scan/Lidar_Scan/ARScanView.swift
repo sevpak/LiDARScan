@@ -43,10 +43,23 @@ struct ARScanView: UIViewRepresentable {
         Coordinator()
     }
 
-    // step 1 of the point cloud work: just prove we can actually read
-    // real depth numbers off the phone before doing anything fancy with them
+    // runs every pixel of the depth map through the same pipeline the
+    // center pixel used to go through, and keeps the world space points
     class Coordinator: NSObject, ARSessionDelegate {
         private var frameCount = 0
+
+        // every point kept so far, in world space. just grows forever for
+        // now, voxel dedupe is the next step
+        private var points: [simd_float3] = []
+
+        // only look at every 4th pixel each way, so ~3k pixels per frame
+        // instead of all ~49k. turn this down later for a denser cloud
+        private let pixelStride = 4
+
+        // only care about stuff close in front of the camera, not the
+        // whole room behind whatever object we're scanning
+        private let minDistance: Float = 0.15
+        private let maxDistance: Float = 0.8
 
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
             frameCount += 1
@@ -69,35 +82,9 @@ struct ARScanView: UIViewRepresentable {
             let bytesPerRow = CVPixelBufferGetBytesPerRow(depthMap)
             guard let baseAddress = CVPixelBufferGetBaseAddress(depthMap) else { return }
 
-            // just grabbing whatever depth value is dead center of the frame
-            let centerRow = baseAddress.advanced(by: (height / 2) * bytesPerRow)
-            let centerDepth = centerRow.assumingMemoryBound(to: Float32.self)[width / 2]
-
             // confidence map is one byte per pixel, same width/height as depth
             let confidenceBytesPerRow = CVPixelBufferGetBytesPerRow(confidenceMap)
             guard let confidenceBase = CVPixelBufferGetBaseAddress(confidenceMap) else { return }
-            let confidenceRow = confidenceBase.advanced(by: (height / 2) * confidenceBytesPerRow)
-            let centerConfidenceRaw = confidenceRow.assumingMemoryBound(to: UInt8.self)[width / 2]
-            let centerConfidence = ARConfidenceLevel(rawValue: Int(centerConfidenceRaw)) ?? .low
-
-            // low confidence basically just means noise, skip it
-            guard centerConfidence != .low else {
-                print("center point dropped, low confidence")
-                return
-            }
-
-            // only care about stuff close in front of the camera, not the
-            // whole room behind whatever object we're scanning
-            let minDistance: Float = 0.15
-            let maxDistance: Float = 0.8
-            guard centerDepth >= minDistance && centerDepth <= maxDistance else {
-                print("center point dropped, out of range: \(centerDepth)m")
-                return
-            }
-
-            // step 4a: turn the pixel + depth into a point relative to the
-            // camera, using the lens math (intrinsics). not in world space
-            // yet, that's the next step
 
             // intrinsics are calibrated for the full color camera image, not
             // the smaller depth map, so scale them down to match or the math
@@ -113,17 +100,44 @@ struct ARScanView: UIViewRepresentable {
             intrinsics.columns.2.x *= scaleX // optical center x
             intrinsics.columns.2.y *= scaleY // optical center y
 
-            let pixel = simd_float3(Float(width / 2), Float(height / 2), 1)
-            let cameraSpacePoint = intrinsics.inverse * pixel * centerDepth
+            // same for every pixel in this frame, so only work these out once
+            let inverseIntrinsics = intrinsics.inverse
+            let cameraTransform = frame.camera.transform
 
-            // step 4b: move the point out of camera space and into world
-            // space, so it lands in the same coordinate system no matter
-            // where the phone is when it sees this point
-            let cameraSpacePoint4 = simd_float4(cameraSpacePoint, 1)
-            let worldSpacePoint4 = frame.camera.transform * cameraSpacePoint4
-            let worldSpacePoint = simd_float3(worldSpacePoint4.x, worldSpacePoint4.y, worldSpacePoint4.z)
+            var added = 0
+            for y in stride(from: 0, to: height, by: pixelStride) {
+                let depthRow = baseAddress.advanced(by: y * bytesPerRow)
+                    .assumingMemoryBound(to: Float32.self)
+                let confidenceRow = confidenceBase.advanced(by: y * confidenceBytesPerRow)
+                    .assumingMemoryBound(to: UInt8.self)
 
-            print("center depth: \(centerDepth)m, confidence: \(centerConfidence.rawValue), world point: \(worldSpacePoint)")
+                for x in stride(from: 0, to: width, by: pixelStride) {
+                    // low confidence basically just means noise, skip it
+                    let confidence = ARConfidenceLevel(rawValue: Int(confidenceRow[x])) ?? .low
+                    guard confidence != .low else { continue }
+
+                    let depth = depthRow[x]
+                    guard depth >= minDistance && depth <= maxDistance else { continue }
+
+                    // pixel + depth -> point relative to the camera, using
+                    // the lens math. this comes out with y pointing down and
+                    // z pointing forward (image convention), but ARKit's
+                    // camera space has y up and z pointing back toward you,
+                    // so flip y and z or every point lands behind the camera
+                    let pixel = simd_float3(Float(x), Float(y), 1)
+                    var cameraSpacePoint = inverseIntrinsics * pixel * depth
+                    cameraSpacePoint.y = -cameraSpacePoint.y
+                    cameraSpacePoint.z = -cameraSpacePoint.z
+
+                    // move it into world space so it lands in the same
+                    // coordinate system no matter where the phone is
+                    let worldSpacePoint4 = cameraTransform * simd_float4(cameraSpacePoint, 1)
+                    points.append(simd_float3(worldSpacePoint4.x, worldSpacePoint4.y, worldSpacePoint4.z))
+                    added += 1
+                }
+            }
+
+            print("added \(added) points, total: \(points.count)")
         }
     }
 }
