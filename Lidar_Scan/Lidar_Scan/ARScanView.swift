@@ -11,7 +11,7 @@ import RealityKit
 import simd
 
 /// Bridges a UIKit `ARView` into SwiftUI. Runs a world-tracking session with
-/// LIDAR scene reconstruction and draws the reconstructed mesh as an overlay.
+/// LIDAR scene reconstruction and scene depth turned on.
 struct ARScanView: UIViewRepresentable {
     func makeUIView(context: Context) -> ARView {
         let arView = ARView(frame: .zero)
@@ -29,10 +29,6 @@ struct ARScanView: UIViewRepresentable {
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             config.frameSemantics.insert(.sceneDepth)
         }
-
-        // Point-cloud overlay instead of mesh wireframe—dots filling the
-        // scanned surface read better as capture feedback than a wireframe.
-        arView.debugOptions.insert(.showFeaturePoints)
 
         arView.session.delegate = context.coordinator
         arView.session.run(config)
