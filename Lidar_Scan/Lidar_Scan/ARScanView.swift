@@ -78,6 +78,15 @@ struct ARScanView: UIViewRepresentable {
         private let minDistance: Float = 0.15
         private let maxDistance: Float = 0.8
 
+        // wipe the scan so far and start fresh without restarting the app.
+        // clearing filledVoxels matters too, otherwise every cube we already
+        // saw would still count as filled and nothing new would get added
+        func reset() {
+            points.removeAll()
+            filledVoxels.removeAll()
+            renderer?.points = points
+        }
+
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
             frameCount += 1
             // only bother every 3rd frame, don't need every single one
