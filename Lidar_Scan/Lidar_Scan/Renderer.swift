@@ -15,6 +15,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let session: ARSession
     private let commandQueue: MTLCommandQueue
     private let cameraPipeline: MTLRenderPipelineState
+    private let pointPipeline: MTLRenderPipelineState
 
     // turns ARKit's camera buffers into Metal textures without copying
     // the pixels
@@ -33,6 +34,12 @@ final class Renderer: NSObject, MTKViewDelegate {
         descriptor.fragmentFunction = library.makeFunction(name: "cameraFragment")
         descriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
         cameraPipeline = try! device.makeRenderPipelineState(descriptor: descriptor)
+
+        // same thing for the dots, just swap in the point shaders. drawing
+        // into the same screen so the pixel format stays the same
+        descriptor.vertexFunction = library.makeFunction(name: "pointVertex")
+        descriptor.fragmentFunction = library.makeFunction(name: "pointFragment")
+        pointPipeline = try! device.makeRenderPipelineState(descriptor: descriptor)
 
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
