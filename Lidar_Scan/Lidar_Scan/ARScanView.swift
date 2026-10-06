@@ -61,6 +61,10 @@ struct ARScanView: UIViewRepresentable {
         let session = ARSession()
         var renderer: Renderer?
 
+        // only add points while this is on. starts off so we don't grab
+        // junk from wherever the phone is pointing when the app opens
+        var isRecording = false
+
         private var frameCount = 0
 
         // every point kept so far, in world space
@@ -91,6 +95,10 @@ struct ARScanView: UIViewRepresentable {
         }
 
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
+            // stopped just means skip adding points. the session keeps
+            // running so tracking stays locked and the dots stay put
+            guard isRecording else { return }
+
             frameCount += 1
             // only bother every 3rd frame, don't need every single one
             guard frameCount % 3 == 0,
