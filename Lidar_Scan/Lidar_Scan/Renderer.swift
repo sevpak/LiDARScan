@@ -21,6 +21,9 @@ final class Renderer: NSObject, MTKViewDelegate {
     // the pixels
     private let textureCache: CVMetalTextureCache
 
+    // world space points to draw as dots, empty until someone hands us some
+    var points: [simd_float3] = []
+
     init(view: MTKView, session: ARSession) {
         let device = view.device!
         self.session = session
@@ -81,6 +84,25 @@ final class Renderer: NSObject, MTKViewDelegate {
         encoder.setFragmentTexture(CVMetalTextureGetTexture(yTexture), index: 0)
         encoder.setFragmentTexture(CVMetalTextureGetTexture(cbcrTexture), index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+
+        // dots go on top of the camera image, so draw them second.
+        // this copies every point to the GPU every frame, fine for now
+        // (100k points is ~1.6MB). if scans get into the millions, keep one
+        // buffer around and only copy in the new points
+        if !points.isEmpty,
+           let pointBuffer = view.device?.makeBuffer(bytes: points, length: points.count * MemoryLayout<simd_float3>.stride) {
+            // where the camera is right now (view) times what its lens does
+            // (projection). zNear/zFar are just how close and how far
+            // something can be and still get drawn
+            var viewProjection = frame.camera.projectionMatrix(for: orientation, viewportSize: view.bounds.size, zNear: 0.001, zFar: 1000)
+                * frame.camera.viewMatrix(for: orientation)
+
+            encoder.setRenderPipelineState(pointPipeline)
+            encoder.setVertexBuffer(pointBuffer, offset: 0, index: 0)
+            encoder.setVertexBytes(&viewProjection, length: MemoryLayout<simd_float4x4>.size, index: 1)
+            encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: points.count)
+        }
+
         encoder.endEncoding()
 
         // the textures point straight at ARKit's camera memory, so hold on
