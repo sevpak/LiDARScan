@@ -7,14 +7,15 @@
 
 import SwiftUI
 import ARKit
-import RealityKit
+import MetalKit
 import simd
 
-/// Bridges a UIKit `ARView` into SwiftUI. Runs a world-tracking session with
-/// LIDAR scene reconstruction and scene depth turned on.
+/// Bridges a Metal view into SwiftUI. Runs a world-tracking session with
+/// LIDAR scene reconstruction and scene depth turned on, and draws the
+/// camera feed ourselves with `Renderer` instead of letting `ARView` do it.
 struct ARScanView: UIViewRepresentable {
-    func makeUIView(context: Context) -> ARView {
-        let arView = ARView(frame: .zero)
+    func makeUIView(context: Context) -> MTKView {
+        let view = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
 
         let config = ARWorldTrackingConfiguration()
 
@@ -22,7 +23,6 @@ struct ARScanView: UIViewRepresentable {
         if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
             config.sceneReconstruction = .mesh
         }
-        config.environmentTexturing = .automatic
 
         // sceneReconstruction alone doesn't hand us frame.sceneDepth, need
         // to turn that on separately or it's just nil the whole time
@@ -30,12 +30,20 @@ struct ARScanView: UIViewRepresentable {
             config.frameSemantics.insert(.sceneDepth)
         }
 
-        arView.session.delegate = context.coordinator
-        arView.session.run(config)
-        return arView
+        let coordinator = context.coordinator
+        let session = coordinator.session
+        session.delegate = coordinator
+
+        // MTKView only keeps a weak reference to its delegate, so the
+        // coordinator holds the renderer or it would get freed right away
+        coordinator.renderer = Renderer(view: view, session: session)
+        view.delegate = coordinator.renderer
+
+        session.run(config)
+        return view
     }
 
-    func updateUIView(_ uiView: ARView, context: Context) {
+    func updateUIView(_ uiView: MTKView, context: Context) {
         // State-driven updates go here later (start/stop, visualization mode).
     }
 
@@ -46,6 +54,10 @@ struct ARScanView: UIViewRepresentable {
     // runs every pixel of the depth map through the same pipeline the
     // center pixel used to go through, and keeps the world space points
     class Coordinator: NSObject, ARSessionDelegate {
+        // ARView used to own the session, now nothing does unless we do
+        let session = ARSession()
+        var renderer: Renderer?
+
         private var frameCount = 0
 
         // every point kept so far, in world space
