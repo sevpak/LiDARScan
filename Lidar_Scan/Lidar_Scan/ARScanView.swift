@@ -162,6 +162,9 @@ struct ARScanView: UIViewRepresentable {
             }
 
             print("added \(added) points, total: \(points.count)")
+
+            // give the renderer the updated list so the new dots show up
+            renderer?.points = points
         }
     }
 }
