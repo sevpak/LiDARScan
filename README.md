@@ -18,9 +18,9 @@ Technologies used:
 
 ### What you need
 
-- A Mac with Xcode 26 or newer (free on the Mac App Store)
-- An iPhone or iPad with LiDAR on iOS 26 or newer. That's the Pro iPhones from the 12 Pro on, or an iPad Pro from 2020 on
-- A USB cable for the first setup
+- A Mac with Xcode 26 or newer
+- An iPhone or iPad with LiDAR on iOS 26 or newer. (Pro iPhones from the 12 Pro and up, or an iPad Pro from 2020+)
+- A USB cable
 - An Apple ID
 
 ### 1. Get the code
@@ -31,8 +31,8 @@ git clone https://github.com/sevpak/capstone-lidar-app.git
 
 ### 2. Set up Xcode
 
-1. Install Xcode and open it once. If it asks to install the iOS platform, do it.
-2. Install the Metal Toolchain. Run this in Terminal:
+1. Install Xcode and open. If it asks to install the iOS platform, do it.
+2. Install the Metal Toolchain. Run this in your Terminal:
    ```
    xcodebuild -downloadComponent MetalToolchain
    ```
@@ -52,7 +52,7 @@ git clone https://github.com/sevpak/capstone-lidar-app.git
 
 ### 5. Build and run
 
-1. In Xcode's toolbar, pick your phone as the run destination.
-2. Hit Run in the top left. The first build takes a minute.
-3. With a free account, the first launch gets blocked with an "Untrusted Developer" message. Go to Settings > General > VPN & Device Management, tap your Apple ID under Developer App, and trust it. Then open the app again.
+1. In Xcode's toolbar at the top, pick your phone as the run destination.
+2. Hit Run (arrow button) in the top left. The first build takes a minute or two.
+3. With a free account, the first launch gets blocked with an "Untrusted Developer" message. On your phone, go to Settings > General > VPN & Device Management, tap your Apple ID under Developer App, and trust it. Then open the app again.
 4. Allow camera access when it asks.
