@@ -48,3 +48,25 @@ fragment float4 cameraFragment(CameraVertexOut in [[stage_in]],
                   y + 1.772 * cbcr.x,
                   1);
 }
+
+struct PointVertexOut {
+    float4 position [[position]];
+    float size [[point_size]]; // how big the dot is, in pixels
+};
+
+// runs once per saved point. viewProjection is the camera's position and
+// lens packed into one matrix, multiplying by it turns a world space point
+// into a spot on the screen
+vertex PointVertexOut pointVertex(uint vid [[vertex_id]],
+                                  const device float3 *points [[buffer(0)]],
+                                  constant float4x4 &viewProjection [[buffer(1)]]) {
+    PointVertexOut out;
+    out.position = viewProjection * float4(points[vid], 1);
+    out.size = 5;
+    return out;
+}
+
+// every dot is the same solid cyan for now
+fragment float4 pointFragment() {
+    return float4(0, 1, 1, 1);
+}
