@@ -14,6 +14,9 @@ import simd
 /// LIDAR scene reconstruction and scene depth turned on, and draws the
 /// camera feed ourselves with `Renderer` instead of letting `ARView` do it.
 struct ARScanView: UIViewRepresentable {
+    // made by ContentView and passed in, so its buttons can call into it
+    let coordinator: Coordinator
+
     func makeUIView(context: Context) -> MTKView {
         let view = MTKView(frame: .zero, device: MTLCreateSystemDefaultDevice())
 
@@ -48,7 +51,7 @@ struct ARScanView: UIViewRepresentable {
     }
 
     func makeCoordinator() -> Coordinator {
-        Coordinator()
+        coordinator
     }
 
     // runs every pixel of the depth map through the same pipeline the
@@ -77,6 +80,15 @@ struct ARScanView: UIViewRepresentable {
         // whole room behind whatever object we're scanning
         private let minDistance: Float = 0.15
         private let maxDistance: Float = 0.8
+
+        // wipe the scan so far and start fresh without restarting the app.
+        // clearing filledVoxels matters too, otherwise every cube we already
+        // saw would still count as filled and nothing new would get added
+        func reset() {
+            points.removeAll()
+            filledVoxels.removeAll()
+            renderer?.points = points
+        }
 
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
             frameCount += 1
