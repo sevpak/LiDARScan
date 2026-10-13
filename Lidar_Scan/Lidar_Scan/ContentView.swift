@@ -16,9 +16,24 @@ struct ContentView: View {
     // copy for the button icon and push it over whenever it flips
     @State private var isRecording = false
 
+    // same deal for the brush size, the slider changes this and it gets
+    // pushed over to the coordinator. starts at the coordinator's default
+    @State private var brushRadius: CGFloat = 100
+
     var body: some View {
         ARScanView(coordinator: coordinator)
             .ignoresSafeArea()
+            .overlay {
+                // the brush, only points inside this circle get scanned.
+                // ignoresSafeArea so it's centered on the same full screen
+                // the camera view fills, and no hit testing so taps go
+                // through to the buttons
+                Circle()
+                    .stroke(.white.opacity(0.8), lineWidth: 2)
+                    .frame(width: brushRadius * 2, height: brushRadius * 2)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            }
             .overlay(alignment: .topTrailing) {
                 Button {
                     coordinator.reset()
@@ -34,20 +49,34 @@ struct ContentView: View {
                 .padding()
             }
             .overlay(alignment: .bottom) {
-                Button {
-                    isRecording.toggle()
-                    coordinator.isRecording = isRecording
-                } label: {
-                    // red dot means tap to record, square means tap to stop,
-                    // same idea as the camera app
-                    Label(isRecording ? "Stop recording" : "Start recording",
-                          systemImage: isRecording ? "stop.fill" : "record.circle")
-                        .labelStyle(.iconOnly)
-                        .font(.largeTitle)
-                        .foregroundStyle(.red)
-                        .padding(6)
+                VStack {
+                    // brush size, in screen points. range is a guess, tune by eye
+                    Slider(value: $brushRadius, in: 40...180) {
+                        Text("Brush size")
+                    }
+                    .padding(.horizontal)
+                    .padding(.vertical, 8)
+                    .glassEffect()
+                    .padding(.horizontal, 40)
+                    .onChange(of: brushRadius) {
+                        coordinator.brushRadius = brushRadius
+                    }
+
+                    Button {
+                        isRecording.toggle()
+                        coordinator.isRecording = isRecording
+                    } label: {
+                        // red dot means tap to record, square means tap to stop,
+                        // same idea as the camera app
+                        Label(isRecording ? "Stop recording" : "Start recording",
+                              systemImage: isRecording ? "stop.fill" : "record.circle")
+                            .labelStyle(.iconOnly)
+                            .font(.largeTitle)
+                            .foregroundStyle(.red)
+                            .padding(6)
+                    }
+                    .buttonStyle(.glass)
                 }
-                .buttonStyle(.glass)
                 .padding()
             }
     }

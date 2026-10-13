@@ -41,6 +41,7 @@ struct ARScanView: UIViewRepresentable {
         // coordinator holds the renderer or it would get freed right away
         coordinator.renderer = Renderer(view: view, session: session)
         view.delegate = coordinator.renderer
+        coordinator.view = view
 
         session.run(config)
         return view
@@ -61,6 +62,15 @@ struct ARScanView: UIViewRepresentable {
         let session = ARSession()
         var renderer: Renderer?
 
+        // need the view's size and orientation to work out where each depth
+        // pixel lands on screen. weak since the view already owns us
+        weak var view: MTKView?
+
+        // only keep points that land inside a circle this big (in screen
+        // points) in the middle of the screen, so you brush it over the
+        // object instead of grabbing everything in view. ContentView draws
+        // the circle and sets this from its slider
+        var brushRadius: CGFloat = 100
         // only add points while this is on. starts off so we don't grab
         // junk from wherever the phone is pointing when the app opens
         var isRecording = false
@@ -141,6 +151,16 @@ struct ARScanView: UIViewRepresentable {
             let inverseIntrinsics = intrinsics.inverse
             let cameraTransform = frame.camera.transform
 
+            // same transform the renderer uses for the camera feed, takes
+            // 0-1 image coords to 0-1 screen coords, handling the rotation
+            // and the cropped edges. if the view's gone there's no screen
+            // to brush on, so skip
+            guard let view else { return }
+            let viewSize = view.bounds.size
+            let orientation = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
+            let imageToView = frame.displayTransform(for: orientation, viewportSize: viewSize)
+            let screenCenter = CGPoint(x: viewSize.width / 2, y: viewSize.height / 2)
+
             var added = 0
             for y in stride(from: 0, to: height, by: pixelStride) {
                 let depthRow = baseAddress.advanced(by: y * bytesPerRow)
@@ -149,6 +169,15 @@ struct ARScanView: UIViewRepresentable {
                     .assumingMemoryBound(to: UInt8.self)
 
                 for x in stride(from: 0, to: width, by: pixelStride) {
+                    // where this pixel shows up on screen, in points. skip
+                    // it if it's outside the brush circle
+                    let imagePoint = CGPoint(x: (CGFloat(x) + 0.5) / CGFloat(width),
+                                             y: (CGFloat(y) + 0.5) / CGFloat(height))
+                    let viewPoint = imagePoint.applying(imageToView)
+                    let dx = viewPoint.x * viewSize.width - screenCenter.x
+                    let dy = viewPoint.y * viewSize.height - screenCenter.y
+                    guard dx * dx + dy * dy <= brushRadius * brushRadius else { continue }
+
                     // low confidence basically just means noise, skip it
                     let confidence = ARConfidenceLevel(rawValue: Int(confidenceRow[x])) ?? .low
                     guard confidence != .low else { continue }
