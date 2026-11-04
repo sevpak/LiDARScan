@@ -9,25 +9,40 @@ import MetalKit
 import ARKit
 import simd
 
-/// Draws into an `MTKView` every screen refresh. For now that's just the
-/// camera feed, which is the part `ARView` used to do for us.
+/// Draws into an `MTKView` every screen refresh. In `.ar` mode that's the
+/// camera feed with the dots on top, using ARKit's camera. In `.viewer`
+/// mode there's no camera feed, just the dots on grey, using an
+/// `OrbitCamera` so saved scans can be looked at from any angle.
 final class Renderer: NSObject, MTKViewDelegate {
-    private let session: ARSession
+    enum Mode {
+        case ar(ARSession)
+        case viewer(OrbitCamera)
+    }
+
+    private let mode: Mode
     private let commandQueue: MTLCommandQueue
     private let cameraPipeline: MTLRenderPipelineState
     private let pointPipeline: MTLRenderPipelineState
+    // makes closer dots hide the ones behind them instead of whichever got
+    // drawn last winning
+    private let depthState: MTLDepthStencilState
 
     // turns ARKit's camera buffers into Metal textures without copying
-    // the pixels
+    // the pixels. only used in .ar mode
     private let textureCache: CVMetalTextureCache
 
     // world space points to draw as dots, empty until someone hands us some
     var points: [simd_float3] = []
 
-    init(view: MTKView, session: ARSession) {
+    init(view: MTKView, mode: Mode) {
         let device = view.device!
-        self.session = session
+        self.mode = mode
         commandQueue = device.makeCommandQueue()!
+
+        if case .viewer = mode {
+            // grey void instead of camera feed
+            view.clearColor = MTLClearColor(red: 0.18, green: 0.18, blue: 0.19, alpha: 1)
+        }
 
         // the pipeline is the compiled vertex + fragment shader pair from
         // Shaders.metal, plus the pixel format it's drawing into
@@ -36,6 +51,10 @@ final class Renderer: NSObject, MTKViewDelegate {
         descriptor.vertexFunction = library.makeFunction(name: "cameraVertex")
         descriptor.fragmentFunction = library.makeFunction(name: "cameraFragment")
         descriptor.colorAttachments[0].pixelFormat = view.colorPixelFormat
+        // give the view a depth buffer. both pipelines have to know about it
+        // since they draw into the same pass
+        view.depthStencilPixelFormat = .depth32Float
+        descriptor.depthAttachmentPixelFormat = view.depthStencilPixelFormat
         cameraPipeline = try! device.makeRenderPipelineState(descriptor: descriptor)
 
         // same thing for the dots, just swap in the point shaders. drawing
@@ -43,6 +62,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         descriptor.vertexFunction = library.makeFunction(name: "pointVertex")
         descriptor.fragmentFunction = library.makeFunction(name: "pointFragment")
         pointPipeline = try! device.makeRenderPipelineState(descriptor: descriptor)
+
+        // keep a dot only if it's closer than whatever is already at that
+        // pixel, and remember its depth for the next dot
+        let depthDescriptor = MTLDepthStencilDescriptor()
+        depthDescriptor.depthCompareFunction = .less
+        depthDescriptor.isDepthWriteEnabled = true
+        depthState = device.makeDepthStencilState(descriptor: depthDescriptor)!
 
         var cache: CVMetalTextureCache?
         CVMetalTextureCacheCreate(nil, nil, device, nil, &cache)
@@ -54,52 +80,85 @@ final class Renderer: NSObject, MTKViewDelegate {
     func mtkView(_ view: MTKView, drawableSizeWillChange size: CGSize) {}
 
     func draw(in view: MTKView) {
-        // the camera image is split into two planes, brightness (Y) and
-        // color (CbCr), see cameraFragment in Shaders.metal
-        guard let frame = session.currentFrame,
-              let yTexture = makeTexture(from: frame.capturedImage, plane: 0, format: .r8Unorm),
-              let cbcrTexture = makeTexture(from: frame.capturedImage, plane: 1, format: .rg8Unorm),
-              let drawable = view.currentDrawable,
+        guard let drawable = view.currentDrawable,
               let passDescriptor = view.currentRenderPassDescriptor,
               let commandBuffer = commandQueue.makeCommandBuffer(),
               let encoder = commandBuffer.makeRenderCommandEncoder(descriptor: passDescriptor)
         else { return }
 
-        // ARKit gives us a transform from camera image coordinates to screen
-        // coordinates that accounts for rotation and cropping. we need the
-        // other direction (screen -> image) so invert it
         let orientation = view.window?.windowScene?.effectiveGeometry.interfaceOrientation ?? .portrait
-        let viewToImage = frame.displayTransform(for: orientation, viewportSize: view.bounds.size).inverted()
 
-        // CGAffineTransform is 2D (a, b, c, d, tx, ty). pack it into a 3x3
-        // matrix so the shader can do one multiply
-        var uvTransform = simd_float3x3(
-            simd_float3(Float(viewToImage.a), Float(viewToImage.b), 0),
-            simd_float3(Float(viewToImage.c), Float(viewToImage.d), 0),
-            simd_float3(Float(viewToImage.tx), Float(viewToImage.ty), 1)
-        )
+        // the only stuff that's different between the modes: whether the
+        // camera feed gets drawn, and where viewProjection comes from. the
+        // dot drawing below is the same either way
+        var viewProjection: simd_float4x4
+        var liveTextures: (CVMetalTexture, CVMetalTexture)? = nil
 
-        encoder.setRenderPipelineState(cameraPipeline)
-        encoder.setVertexBytes(&uvTransform, length: MemoryLayout<simd_float3x3>.size, index: 0)
-        encoder.setFragmentTexture(CVMetalTextureGetTexture(yTexture), index: 0)
-        encoder.setFragmentTexture(CVMetalTextureGetTexture(cbcrTexture), index: 1)
-        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+        switch mode {
+        case .ar(let session):
+            guard let frame = session.currentFrame,
+                  let yTexture = makeTexture(from: frame.capturedImage, plane: 0, format: .r8Unorm),
+                  let cbcrTexture = makeTexture(from: frame.capturedImage, plane: 1, format: .rg8Unorm)
+            else {
+                encoder.endEncoding()
+                commandBuffer.present(drawable)
+                commandBuffer.commit()
+                return
+            }
+            liveTextures = (yTexture, cbcrTexture)
 
-        // dots go on top of the camera image, so draw them second.
-        // this copies every point to the GPU every frame, fine for now
-        // (100k points is ~1.6MB). if scans get into the millions, keep one
-        // buffer around and only copy in the new points
-        if !points.isEmpty,
-           let pointBuffer = view.device?.makeBuffer(bytes: points, length: points.count * MemoryLayout<simd_float3>.stride) {
+            // ARKit gives us a transform from camera image coordinates to screen
+            // coordinates that accounts for rotation and cropping. we need the
+            // other direction (screen -> image) so invert it
+            let viewToImage = frame.displayTransform(for: orientation, viewportSize: view.bounds.size).inverted()
+
+            // CGAffineTransform is 2D (a, b, c, d, tx, ty). pack it into a 3x3
+            // matrix so the shader can do one multiply
+            var uvTransform = simd_float3x3(
+                simd_float3(Float(viewToImage.a), Float(viewToImage.b), 0),
+                simd_float3(Float(viewToImage.c), Float(viewToImage.d), 0),
+                simd_float3(Float(viewToImage.tx), Float(viewToImage.ty), 1)
+            )
+
+            encoder.setRenderPipelineState(cameraPipeline)
+            encoder.setVertexBytes(&uvTransform, length: MemoryLayout<simd_float3x3>.size, index: 0)
+            encoder.setFragmentTexture(CVMetalTextureGetTexture(yTexture), index: 0)
+            encoder.setFragmentTexture(CVMetalTextureGetTexture(cbcrTexture), index: 1)
+            encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+
             // where the camera is right now (view) times what its lens does
             // (projection). zNear/zFar are just how close and how far
             // something can be and still get drawn
-            var viewProjection = frame.camera.projectionMatrix(for: orientation, viewportSize: view.bounds.size, zNear: 0.001, zFar: 1000)
+            viewProjection = frame.camera.projectionMatrix(for: orientation, viewportSize: view.bounds.size, zNear: 0.001, zFar: 1000)
                 * frame.camera.viewMatrix(for: orientation)
 
+        case .viewer(let camera):
+            let size = view.drawableSize
+            let aspect = Float(size.width / max(size.height, 1))
+            viewProjection = camera.viewProjection(aspect: aspect)
+        }
+
+        // dots on top. this copies every point to the GPU every frame, fine
+        // for now (100k points is ~1.6MB). if scans get into the millions,
+        // keep one buffer around and only copy in the new points
+        if !points.isEmpty,
+           let pointBuffer = view.device?.makeBuffer(bytes: points, length: points.count * MemoryLayout<simd_float3>.stride) {
+            // the camera pass ran with Metal's default depth state, which
+            // doesn't write depth, so the feed never hides any dots
             encoder.setRenderPipelineState(pointPipeline)
+            encoder.setDepthStencilState(depthState)
             encoder.setVertexBuffer(pointBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&viewProjection, length: MemoryLayout<simd_float4x4>.size, index: 1)
+            // (overall size, falloff), see pointVertex. AR keeps real
+            // perspective. the viewer exaggerates near vs far so you can
+            // tell the front from the back while spinning a scan. tune by eye
+            var pointSize: simd_float2
+            if case .viewer = mode {
+                pointSize = simd_float2(1.5, 2)
+            } else {
+                pointSize = simd_float2(2.5, 1)
+            }
+            encoder.setVertexBytes(&pointSize, length: MemoryLayout<simd_float2>.size, index: 2)
             encoder.drawPrimitives(type: .point, vertexStart: 0, vertexCount: points.count)
         }
 
@@ -108,7 +167,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         // the textures point straight at ARKit's camera memory, so hold on
         // to them until the GPU is done reading or they can get recycled
         // out from under it
-        commandBuffer.addCompletedHandler { _ in _ = (yTexture, cbcrTexture) }
+        if let liveTextures {
+            commandBuffer.addCompletedHandler { _ in _ = liveTextures }
+        }
         commandBuffer.present(drawable)
         commandBuffer.commit()
     }
