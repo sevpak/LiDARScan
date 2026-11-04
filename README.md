@@ -4,7 +4,9 @@
 
 An iOS app that uses the LiDAR sensor on newer iPhone Pro models to scan real objects. The end goal is exporting a scan as a 3D model (OBJ/STL) at real world scale so it can be opened in SolidWorks, Blender or any other 3D modelling software that supports those file types.
 
-Right now it builds a point cloud live while you scan. Each frame it reads ARKit's depth map, throws out low confidence and out of range points (only keeps stuff 15 to 80 cm away), converts the rest into world space, and dedupes them on a 5 mm grid. The points get drawn over the camera feed with Metal so you can see what's been captured as you move around. There's a record/stop button at the bottom and a reset button in the top right.
+Right now it builds a point cloud live while you scan. Each frame it reads ARKit's depth map, throws out low confidence and out of range points (only keeps stuff 15 to 80 cm away), converts the rest into world space, and dedupes them on a 5 mm grid. The points get drawn over the camera feed with Metal so you can see what's been captured as you move around. Only points inside the circle in the middle of the screen get kept, and the slider at the bottom changes how big it is. There's a record/stop button at the bottom, reset and save buttons in the top right, and a library button in the top left.
+
+Saved scans show up in the library with the date and how many points they have. Tapping one opens it in a grey void instead of over the camera, since an old scan can't be lined back up with the real world. Drag with one finger to spin it, two fingers to move it around, and pinch to zoom. The button in the top right puts the view back to how it started. Swipe left on a scan in the library to delete it.
 
 Technologies used:
 

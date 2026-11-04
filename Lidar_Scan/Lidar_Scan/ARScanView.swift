@@ -39,7 +39,7 @@ struct ARScanView: UIViewRepresentable {
 
         // MTKView only keeps a weak reference to its delegate, so the
         // coordinator holds the renderer or it would get freed right away
-        coordinator.renderer = Renderer(view: view, session: session)
+        coordinator.renderer = Renderer(view: view, mode: .ar(session))
         view.delegate = coordinator.renderer
         coordinator.view = view
 
@@ -77,8 +77,9 @@ struct ARScanView: UIViewRepresentable {
 
         private var frameCount = 0
 
-        // every point kept so far, in world space
-        private var points: [simd_float3] = []
+        // every point kept so far, in world space. ContentView reads this
+        // when the save button fires
+        private(set) var points: [simd_float3] = []
 
         // splits the world into little cubes and remembers which ones
         // already have a point, so holding the phone still or rescanning

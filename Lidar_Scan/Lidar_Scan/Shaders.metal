@@ -59,10 +59,15 @@ struct PointVertexOut {
 // into a spot on the screen
 vertex PointVertexOut pointVertex(uint vid [[vertex_id]],
                                   const device float3 *points [[buffer(0)]],
-                                  constant float4x4 &viewProjection [[buffer(1)]]) {
+                                  constant float4x4 &viewProjection [[buffer(1)]],
+                                  constant float2 &pointSize [[buffer(2)]]) {
     PointVertexOut out;
     out.position = viewProjection * float4(points[vid], 1);
-    out.size = 5;
+    // w comes out as the point's distance in front of the camera, so
+    // dividing by it makes close dots big and far dots small. pointSize.x
+    // is the overall size, pointSize.y is the falloff: 1 is real
+    // perspective, higher makes far dots shrink faster. Renderer picks both
+    out.size = clamp(pointSize.x / pow(out.position.w, pointSize.y), 1.0, 12.0);
     return out;
 }
 

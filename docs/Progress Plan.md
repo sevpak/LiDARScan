@@ -1,6 +1,6 @@
 # Progress / Plan
 
-Last updated: 9/21
+Last updated: 11/3
 
 ## 9/8
 
@@ -73,3 +73,32 @@ Also confirmed the current mesh overlay was never actually being saved anywhere,
 - Eventually turn the point clouds into actual 3D meshes so they're cohesive exportable objects, this sets up the actual export step
 - Want to nail down point cloud quality before meshing, since better point clouds should mean better meshes
 - Everything else from the original plan still applies after that
+
+## 11/3
+
+Got the scan library working. Did it before meshing since it was way less work. There's a save button next to reset now that shows up when you're not recording, and a library button in the top left that lists every saved scan with the date and how many points it has. Swipe to delete.
+
+Opening a saved scan shows it in a grey void instead of over the camera, since if you're looking at it later you're probably not standing in the same spot to line it back up anyway. No ARKit running means no camera position though, so made an orbit camera, basically a fake camera that always points at the middle of the scan and moves around it. One finger spins, two fingers move it, pinch zooms, and there's a reset view button if you lose it.
+
+Scans just get saved as the raw bytes of the points array, no JSON or anything. Point count is just the file size / size of one point.
+
+Viewer looked really weird at first when rotating, kind of inside out, like the far points were getting bigger. The math was fine, the problem was nothing was telling your eyes what's in front:
+- No depth buffer, so dots on the back could draw over the front
+- Every dot was 5px no matter how far away
+
+Added a depth buffer and made the dots shrink with distance (faster than real perspective in the viewer so it's easier to tell). Helped but still got confusing after looking underneath and spinning it around. Turns out the controls were backwards from Blender, dragging moved the camera with your finger so the scan turned the opposite way. Flipped it and it's way better.
+
+**Plan going forward:**
+
+Point cloud still has a lot of noise and stuff doesn't always line up with where it was scanned, want to fix that before meshing. Went through the capture code, main things:
+- Only add points when `frame.camera.trackingState` is `.normal`, right now it keeps adding them even when ARKit isn't sure where the phone is
+- Only keep `.high` confidence, medium is mostly edges where it mixes up the object and the background and makes floating dots
+- Average all the readings in each 5mm cube instead of keeping whichever point got there first, and drop cubes that only got seen once or twice
+- Try `smoothedSceneDepth` instead of `sceneDepth`
+- Skip frames when the phone's moving fast
+- Clean up isolated points on save
+- Turn off `sceneReconstruction = .mesh`, nothing uses it anymore
+
+Want to actually measure it instead of eyeballing. Scan a flat wall and check how thick the points are for noise, scan a box I measured with a ruler for accuracy. Covers the validation step from the original plan too.
+
+Real fix for stuff not lining up is probably recording frames during the scan and combining them after (step 3 from the original plan), leads into meshing anyway.
