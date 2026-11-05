@@ -1,0 +1,128 @@
+"""
+Prints noise and size numbers for saved .scan files, so changes to the
+capture code can be compared with real numbers instead of eyeballing.
+
+    python3 tools/measure_scan.py scans/*.scan
+    python3 tools/measure_scan.py --test
+
+A .scan file is the raw bytes of a [simd_float3] array. Each point is 16
+bytes: x, y, z as little endian float32, then 4 bytes of padding.
+"""
+
+import sys
+import numpy as np
+
+# points farther than this from the fitted plane count as floaters, not fuzz
+FLOATER_CUTOFF = 0.02  # 2cm
+
+
+def load(path):
+    # 4 floats per point, the 4th one is the padding, so drop it
+    return np.fromfile(path, dtype="<f4").reshape(-1, 4)[:, :3].astype(np.float64)
+
+
+def plane_fit(points):
+    # best fit plane: center the points, then the direction they spread out
+    # the least in (last row of the SVD) is the plane's normal
+    center = points.mean(axis=0)
+    normal = np.linalg.svd(points - center, full_matrices=False)[2][-1]
+    return center, normal
+
+
+def plane_noise(points):
+    center, normal = plane_fit(points)
+    dist = np.abs((points - center) @ normal)
+    rms_all = np.sqrt(np.mean(dist ** 2))
+
+    # floaters drag the plane and blow up the RMS, so refit on just the
+    # points close to it. what's left is how fuzzy the surface itself is
+    center, normal = plane_fit(points[dist < FLOATER_CUTOFF])
+    dist = np.abs((points - center) @ normal)
+    close = dist < FLOATER_CUTOFF
+    rms_close = np.sqrt(np.mean(dist[close] ** 2))
+    return rms_all, rms_close, 1 - close.mean()
+
+
+def box_size(points, trim=0.0):
+    # ARKit's world y points straight up (gravity), but the box can be turned
+    # any way around y. try every turn from 0 to 89 degrees and keep the one
+    # with the smallest footprint, that's the one lined up with the box's sides.
+    # trim cuts that fraction off each end so a few floaters don't count
+    lo, hi = 100 * trim, 100 * (1 - trim)
+    height = np.percentile(points[:, 1], hi) - np.percentile(points[:, 1], lo)
+    best = None
+    for deg in range(90):
+        a = np.radians(deg)
+        x = points[:, 0] * np.cos(a) - points[:, 2] * np.sin(a)
+        z = points[:, 0] * np.sin(a) + points[:, 2] * np.cos(a)
+        w = np.percentile(x, hi) - np.percentile(x, lo)
+        d = np.percentile(z, hi) - np.percentile(z, lo)
+        if best is None or w * d < best[0] * best[1]:
+            best = (w, d)
+    return sorted(best, reverse=True) + [height]
+
+
+def report(path):
+    points = load(path)
+    print(path)
+    print(f"  points: {len(points)}")
+    if len(points) < 3:
+        return
+    rms_all, rms_close, floaters = plane_noise(points)
+    print(f"  plane RMS, all points:      {rms_all * 1000:.2f} mm")
+    print(f"  plane RMS, within 2cm:      {rms_close * 1000:.2f} mm")
+    print(f"  floaters (over 2cm off):    {floaters * 100:.1f}%")
+    full = box_size(points)
+    trimmed = box_size(points, trim=0.01)
+    print("  box W x D x H, all points:  " + " x ".join(f"{v * 1000:.0f}" for v in full) + " mm")
+    print("  box W x D x H, middle 98%:  " + " x ".join(f"{v * 1000:.0f}" for v in trimmed) + " mm")
+
+
+def test():
+    # fake scans with known answers, saved in the same 16 byte layout
+    import os
+    import tempfile
+
+    rng = np.random.default_rng(0)
+
+    def save(points, path):
+        padded = np.zeros((len(points), 4), dtype="<f4")
+        padded[:, :3] = points
+        padded.tofile(path)
+
+    with tempfile.TemporaryDirectory() as tmp:
+        # tilted 1m wall with 2mm of fuzz and 5% floaters 5-20cm off it
+        n = 20000
+        u, v = rng.uniform(-0.5, 0.5, n), rng.uniform(-0.5, 0.5, n)
+        off = rng.normal(0, 0.002, n)
+        floaters = rng.random(n) < 0.05
+        off[floaters] = rng.uniform(0.05, 0.2, floaters.sum())
+        a, b = np.array([1.0, 0, 1]) / np.sqrt(2), np.array([0, 1.0, 0])
+        wall = np.outer(u, a) + np.outer(v, b) + np.outer(off, np.cross(a, b))
+        path = os.path.join(tmp, "wall.scan")
+        save(wall, path)
+        loaded = load(path)
+        assert np.allclose(loaded, wall, atol=1e-6)
+        _, rms_close, frac = plane_noise(loaded)
+        assert abs(rms_close - 0.002) < 0.0002, rms_close
+        assert abs(frac - 0.05) < 0.01, frac
+
+        # 300 x 200 x 100mm box turned 30 degrees around y
+        box = rng.uniform(-0.5, 0.5, (n, 3)) * [0.3, 0.1, 0.2]
+        t = np.radians(30)
+        x = box[:, 0] * np.cos(t) - box[:, 2] * np.sin(t)
+        z = box[:, 0] * np.sin(t) + box[:, 2] * np.cos(t)
+        box[:, 0], box[:, 2] = x, z
+        w, d, h = box_size(box)
+        assert abs(w - 0.3) < 0.003 and abs(d - 0.2) < 0.003 and abs(h - 0.1) < 0.003, (w, d, h)
+    print("ok")
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["--test"]:
+        test()
+    elif len(sys.argv) < 2:
+        print(__doc__)
+    else:
+        for p in sys.argv[1:]:
+            report(p)
