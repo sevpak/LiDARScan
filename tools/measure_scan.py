@@ -14,6 +14,8 @@ import numpy as np
 
 # points farther than this from the fitted plane count as floaters, not fuzz
 FLOATER_CUTOFF = 0.02  # 2cm
+# size of the squares the plane gets chopped into for patch thickness
+PATCH_SIZE = 0.3  # 30cm
 
 
 def load(path):
@@ -40,7 +42,24 @@ def plane_noise(points):
     dist = np.abs((points - center) @ normal)
     close = dist < FLOATER_CUTOFF
     rms_close = np.sqrt(np.mean(dist[close] ** 2))
-    return rms_all, rms_close, 1 - close.mean()
+    return rms_all, rms_close, 1 - close.mean(), patch_thickness(points[close], center, normal)
+
+
+def patch_thickness(points, center, normal):
+    # chop the plane into 30cm squares and measure how thick each one is on
+    # its own. a wall that's a little bent overall still comes out thin here,
+    # but two passes that don't line up show up as a thick patch
+    up = np.array([0, 1.0, 0]) if abs(normal[1]) < 0.9 else np.array([1.0, 0, 0])
+    across = np.cross(normal, up)
+    across /= np.linalg.norm(across)
+    along = np.cross(normal, across)
+    offset = points - center
+    cells = np.floor(np.stack([offset @ across, offset @ along], axis=1) / PATCH_SIZE)
+    dist = offset @ normal
+    _, cell_of_point = np.unique(cells, axis=0, return_inverse=True)
+    spreads = [dist[cell_of_point == i].std() for i in range(cell_of_point.max() + 1)
+               if (cell_of_point == i).sum() >= 200]
+    return np.median(spreads) if spreads else float("nan")
 
 
 def box_size(points, trim=0.0):
@@ -68,9 +87,10 @@ def report(path):
     print(f"  points: {len(points)}")
     if len(points) < 3:
         return
-    rms_all, rms_close, floaters = plane_noise(points)
+    rms_all, rms_close, floaters, thickness = plane_noise(points)
     print(f"  plane RMS, all points:      {rms_all * 1000:.2f} mm")
     print(f"  plane RMS, within 2cm:      {rms_close * 1000:.2f} mm")
+    print(f"  patch thickness (median):   {thickness * 1000:.2f} mm")
     print(f"  floaters (over 2cm off):    {floaters * 100:.1f}%")
     full = box_size(points)
     trimmed = box_size(points, trim=0.01)
@@ -103,9 +123,16 @@ def test():
         save(wall, path)
         loaded = load(path)
         assert np.allclose(loaded, wall, atol=1e-6)
-        _, rms_close, frac = plane_noise(loaded)
+        _, rms_close, frac, thickness = plane_noise(loaded)
         assert abs(rms_close - 0.002) < 0.0002, rms_close
         assert abs(frac - 0.05) < 0.01, frac
+        assert abs(thickness - 0.002) < 0.0003, thickness
+
+        # same wall but a second pass landed 12mm off it. overall RMS can't
+        # tell that apart from a bent wall, patch thickness can
+        doubled = wall + np.outer(np.where(rng.random(n) < 0.5, 0.012, 0), np.cross(a, b))
+        _, _, _, thickness = plane_noise(doubled)
+        assert thickness > 0.005, thickness
 
         # 300 x 200 x 100mm box turned 30 degrees around y
         box = rng.uniform(-0.5, 0.5, (n, 3)) * [0.3, 0.1, 0.2]

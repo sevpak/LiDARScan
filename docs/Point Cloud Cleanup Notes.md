@@ -53,6 +53,16 @@ A few floaters 10cm off make the RMS huge and also drag the plane, so one number
 
 2cm (`FLOATER_CUTOFF` at the top) is a guess, anything that far off a wall obviously isn't the wall.
 
+### Patch thickness
+RMS over the whole wall mixes two different things: a wall that's a little bent overall, and a wall that's thick in one spot because two passes didn't line up. The first one doesn't really matter, the second one is the misalignment problem.
+
+So the script also chops the plane into 30cm squares (`PATCH_SIZE`), measures how spread out the points are inside each square on its own (standard deviation of their distance to the plane), and prints the median across all the squares. A gentle bend barely changes anything inside one 30cm square, but two layers 12mm apart make that square way thicker.
+- squares with fewer than 200 points get skipped so a few stray dots don't count as a patch
+- it only uses points within 2cm, same as the "within 2cm" RMS. Layers further off than that already show up in the floaters percent
+- median instead of average so a couple of weird squares (a light switch, a door frame) don't swing it
+
+The test makes the same fake wall but shifts half the points 12mm, and checks patch thickness comes out over 5mm.
+
 ### Size: bounding box
 For the box scan I want W x D x H to check against a ruler. The **bounding box** is the smallest box that holds every point (same idea as `OrbitCamera.frame`).
 
