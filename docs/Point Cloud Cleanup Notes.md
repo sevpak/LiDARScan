@@ -82,3 +82,71 @@ Reference: [Apple, ARConfiguration.WorldAlignment.gravity](https://developer.app
 - a 300 x 200 x 100mm box turned 30 degrees: has to come back 300 x 200 x 100 within 3mm
 
 It also checks the points read back exactly the same as what was written, so the 16 byte layout is covered too. Prints `ok` if everything passes.
+
+---
+
+## 1. Quick capture fixes
+
+Four small changes in `ARScanView.swift` plus a hint in `ContentView.swift`. None of them add much code, they mostly stop bad data from getting in.
+
+### Only scanning when tracking is good
+```swift
+guard case .normal = frame.camera.trackingState else { return }
+```
+Every frame ARKit reports a **tracking state**, how sure it is about where the phone is right now. `.normal` means it's confident. `.limited` means it's guessing, and comes with a reason: moving too fast (`.excessiveMotion`), not enough detail in view to track (`.insufficientFeatures`), still starting up (`.initializing`), or trying to find its spot again (`.relocalizing`).
+
+Before, the code never checked this. Every point gets placed using where ARKit thinks the phone is, so if that guess is off, every point from that frame lands in the wrong spot, and they stay there forever since saved points never move. Now the whole frame gets skipped unless tracking is `.normal`.
+
+`guard case .normal = ...` is Swift's way of checking which case an enum is when the enum carries extra info (like the reason inside `.limited`). A plain `==` doesn't work there.
+
+Reference: [Apple, ARCamera.TrackingState](https://developer.apple.com/documentation/arkit/arcamera/trackingstate-swift.enum)
+
+### The hint on screen
+```swift
+func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
+    switch camera.trackingState {
+    case .normal:
+        onTrackingHint?(nil)
+    case .limited(.excessiveMotion):
+        onTrackingHint?("Slow down")
+    default:
+        onTrackingHint?("Tracking lost, not scanning")
+    }
+}
+```
+ARKit calls this only when the tracking state changes, not every frame, so it's a cheap spot to update the hint.
+
+`onTrackingHint` is a **closure**, a function stored in a variable. ContentView fills it in when the screen shows up:
+```swift
+coordinator.onTrackingHint = { trackingHint = $0 }
+```
+So whenever the coordinator calls it, ContentView's `trackingHint` gets set to the message (or nil). It's the same problem as the record button and brush slider: SwiftUI can't see changes inside the Coordinator, so the change has to get handed over to something SwiftUI does watch. The button and slider push from ContentView into the coordinator, this goes the other way.
+
+The hint only shows while recording, since that's the only time frames get skipped. It's a `Text` with `.glassEffect()` at the top center so it matches the other buttons.
+
+Reference: [Apple, session(_:cameraDidChangeTrackingState:)](https://developer.apple.com/documentation/arkit/arsessionobserver/session(_:cameradidchangetrackingstate:))
+
+### Only keeping high confidence
+```swift
+guard confidence == .high else { continue }
+```
+Used to be `!= .low`, which kept medium too. Medium shows up mostly at the edges of objects, where one depth pixel covers some of the object and some of whatever's behind it. The sensor ends up somewhere in between, which puts a dot floating in the air between the two. Expect fewer points and the edges to get trimmed a little.
+
+Reference: [Apple, ARConfidenceLevel](https://developer.apple.com/documentation/arkit/arconfidencelevel)
+
+### Turning off the mesh
+Deleted `config.sceneReconstruction = .mesh`. That made ARKit build its own 3D mesh of the room the whole time, but nothing has read it since the switch to my own point cloud, so it was extra work for the phone for nothing. Depth still needs `frameSemantics.sceneDepth`, which stays on.
+
+If I do the ARKit mesh export skeleton later, it's one line to turn back on.
+
+Reference: [Apple, sceneReconstruction](https://developer.apple.com/documentation/arkit/arworldtrackingconfiguration/scenereconstruction)
+
+### Half pixel fix
+```swift
+let pixel = simd_float3(Float(x) + 0.5, Float(y) + 0.5, 1)
+```
+The brush check already used `x + 0.5`, the middle of the pixel, but the unprojection used plain `x`, the top left corner. So the point being kept and the spot being checked against the circle were half a pixel apart. A depth pixel covers about 2mm at 40cm away, so it was about a 1mm shift. Too small to really show up in the numbers, but now both use the middle.
+
+The middle makes more sense anyway, since the depth reading is for the whole pixel, not its corner. It also matches how the intrinsics get scaled down, which treats pixel `x` as covering `x` to `x + 1`.
+
+Reference: [Apple, ARCamera.intrinsics](https://developer.apple.com/documentation/arkit/arcamera/intrinsics)
