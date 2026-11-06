@@ -141,7 +141,8 @@ struct ContentView: View {
 
     private func saveScan() {
         do {
-            _ = try ScanStore.save(coordinator.points)
+            let url = try ScanStore.save(coordinator.points)
+            coordinator.recorder.save(nextTo: url)
             lastSaveTick = Date()
             // swap the check mark back once the time is up
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
