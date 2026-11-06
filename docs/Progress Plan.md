@@ -1,6 +1,6 @@
 # Progress / Plan
 
-Last updated: 11/3
+Last updated: 11/5
 
 ## 9/8
 
@@ -102,3 +102,21 @@ Point cloud still has a lot of noise and stuff doesn't always line up with where
 Want to actually measure it instead of eyeballing. Scan a flat wall and check how thick the points are for noise, scan a box I measured with a ruler for accuracy. Covers the validation step from the original plan too.
 
 Real fix for stuff not lining up is probably recording frames during the scan and combining them after (step 3 from the original plan), leads into meshing anyway.
+
+## 11/5
+
+Did the small fixes from last time. Only adds points when `trackingState` is `.normal` now and shows a hint at the top if it's not, only keeps `.high` confidence, turned off the mesh, and fixed a half pixel offset between the brush check and the unprojection.
+
+Also wrote a Python script (`tools/measure_scan.py`) to actually measure scans. Fits a flat surface to a wall and checks how thick it is in 30cm patches. Baseline floor was 1.8mm, walls were 5.6-5.8mm because they're doubled up. Going back over a spot puts the new points a little off from the old ones since ARKit's guess of where the phone is drifts.
+
+Rescanned after the fixes and it came out about the same (walls 6.7mm, floor 2.7mm). Going back over spots doubles things way more than the fixes change anything, and every scan comes out different depending on how I move, so comparing scans can't really tell if the code helped. The tracking hint works when I swipe out of the app but ARKit never says tracking is bad while it's drifting, so it doesn't catch it.
+
+**Plan going forward:**
+
+Skipping the rest of the cleanup (smoothed depth, averaging) since that mostly helps fuzz and the floor shows fuzz is already about as low as the sensor gets. Drift is the real problem.
+- Record frames during the scan (depth, confidence, pose, intrinsics), only when the phone moved ~2cm or turned ~3°
+- Rebuild the cloud on the Mac from the frames as a sanity check
+- Line up the frames with ICP, can run the same recording with it on and off so it's a fair test
+- TSDF + marching cubes for the mesh, then export
+
+Prototyping on the Mac in Python first, then deciding if it goes on the phone.

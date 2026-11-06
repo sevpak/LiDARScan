@@ -24,6 +24,9 @@ struct ContentView: View {
     // second and a half after
     @State private var lastSaveTick: Date? = nil
 
+    // set by the coordinator when tracking goes bad, nil when it's fine
+    @State private var trackingHint: String? = nil
+
     var body: some View {
         NavigationStack {
             ARScanView(coordinator: coordinator)
@@ -38,6 +41,20 @@ struct ContentView: View {
                         .frame(width: brushRadius * 2, height: brushRadius * 2)
                         .ignoresSafeArea()
                         .allowsHitTesting(false)
+                }
+                .overlay(alignment: .top) {
+                    // only matters while recording, since that's when frames
+                    // are getting skipped
+                    if isRecording, let trackingHint {
+                        Text(trackingHint)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .glassEffect()
+                            .padding()
+                    }
+                }
+                .onAppear {
+                    coordinator.onTrackingHint = { trackingHint = $0 }
                 }
                 .overlay(alignment: .topLeading) {
                     NavigationLink {

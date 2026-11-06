@@ -11,8 +11,8 @@ import MetalKit
 import simd
 
 /// Bridges a Metal view into SwiftUI. Runs a world-tracking session with
-/// LIDAR scene reconstruction and scene depth turned on, and draws the
-/// camera feed ourselves with `Renderer` instead of letting `ARView` do it.
+/// LIDAR scene depth turned on, and draws the camera feed ourselves with
+/// `Renderer` instead of letting `ARView` do it.
 struct ARScanView: UIViewRepresentable {
     // made by ContentView and passed in, so its buttons can call into it
     let coordinator: Coordinator
@@ -22,13 +22,9 @@ struct ARScanView: UIViewRepresentable {
 
         let config = ARWorldTrackingConfiguration()
 
-        // Only enable the LIDAR mesh on devices that actually have the sensor.
-        if ARWorldTrackingConfiguration.supportsSceneReconstruction(.mesh) {
-            config.sceneReconstruction = .mesh
-        }
-
-        // sceneReconstruction alone doesn't hand us frame.sceneDepth, need
-        // to turn that on separately or it's just nil the whole time
+        // used to turn on sceneReconstruction = .mesh here too, but nothing
+        // reads the mesh anymore so it was just extra work for the phone.
+        // depth is all we need, and it's only there if we ask for it
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             config.frameSemantics.insert(.sceneDepth)
         }
@@ -75,6 +71,10 @@ struct ARScanView: UIViewRepresentable {
         // junk from wherever the phone is pointing when the app opens
         var isRecording = false
 
+        // ContentView sets this to show a hint on screen when tracking isn't
+        // good enough to scan. gets nil when it's back to normal
+        var onTrackingHint: ((String?) -> Void)?
+
         private var frameCount = 0
 
         // every point kept so far, in world space. ContentView reads this
@@ -105,10 +105,27 @@ struct ARScanView: UIViewRepresentable {
             renderer?.points = points
         }
 
+        // ARKit calls this only when tracking changes, not every frame, so
+        // it's a cheap place to update the hint
+        func session(_ session: ARSession, cameraDidChangeTrackingState camera: ARCamera) {
+            switch camera.trackingState {
+            case .normal:
+                onTrackingHint?(nil)
+            case .limited(.excessiveMotion):
+                onTrackingHint?("Slow down")
+            default:
+                onTrackingHint?("Tracking lost, not scanning")
+            }
+        }
+
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
             // stopped just means skip adding points. the session keeps
             // running so tracking stays locked and the dots stay put
             guard isRecording else { return }
+
+            // if ARKit isn't sure where the phone is, every point from this
+            // frame would land in the wrong spot and stay there, so skip it
+            guard case .normal = frame.camera.trackingState else { return }
 
             frameCount += 1
             // only bother every 3rd frame, don't need every single one
@@ -179,9 +196,11 @@ struct ARScanView: UIViewRepresentable {
                     let dy = viewPoint.y * viewSize.height - screenCenter.y
                     guard dx * dx + dy * dy <= brushRadius * brushRadius else { continue }
 
-                    // low confidence basically just means noise, skip it
+                    // only keep high. low is basically noise, and medium is
+                    // mostly object edges where the sensor blends the object
+                    // with whatever's behind it, which makes floating dots
                     let confidence = ARConfidenceLevel(rawValue: Int(confidenceRow[x])) ?? .low
-                    guard confidence != .low else { continue }
+                    guard confidence == .high else { continue }
 
                     let depth = depthRow[x]
                     guard depth >= minDistance && depth <= maxDistance else { continue }
@@ -190,8 +209,10 @@ struct ARScanView: UIViewRepresentable {
                     // the lens math. this comes out with y pointing down and
                     // z pointing forward (image convention), but ARKit's
                     // camera space has y up and z pointing back toward you,
-                    // so flip y and z or every point lands behind the camera
-                    let pixel = simd_float3(Float(x), Float(y), 1)
+                    // so flip y and z or every point lands behind the camera.
+                    // +0.5 is the middle of the pixel instead of its top left
+                    // corner, same spot the brush check above uses
+                    let pixel = simd_float3(Float(x) + 0.5, Float(y) + 0.5, 1)
                     var cameraSpacePoint = inverseIntrinsics * pixel * depth
                     cameraSpacePoint.y = -cameraSpacePoint.y
                     cameraSpacePoint.z = -cameraSpacePoint.z
