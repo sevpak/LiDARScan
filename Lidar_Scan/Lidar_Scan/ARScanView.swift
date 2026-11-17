@@ -75,6 +75,10 @@ struct ARScanView: UIViewRepresentable {
         // good enough to scan. gets nil when it's back to normal
         var onTrackingHint: ((String?) -> Void)?
 
+        // saves keyframes to disk so the scan can be rebuilt after.
+        // ContentView tells it where to save when the save button fires
+        let recorder = FrameRecorder()
+
         private var frameCount = 0
 
         // every point kept so far, in world space. ContentView reads this
@@ -103,6 +107,7 @@ struct ARScanView: UIViewRepresentable {
             points.removeAll()
             filledVoxels.removeAll()
             renderer?.points = points
+            recorder.reset()
         }
 
         // ARKit calls this only when tracking changes, not every frame, so
@@ -126,6 +131,10 @@ struct ARScanView: UIViewRepresentable {
             // if ARKit isn't sure where the phone is, every point from this
             // frame would land in the wrong spot and stay there, so skip it
             guard case .normal = frame.camera.trackingState else { return }
+
+            // checks every frame, but only keeps one when the phone moved
+            // enough since the last one
+            recorder.add(frame)
 
             frameCount += 1
             // only bother every 3rd frame, don't need every single one
@@ -151,22 +160,8 @@ struct ARScanView: UIViewRepresentable {
             let confidenceBytesPerRow = CVPixelBufferGetBytesPerRow(confidenceMap)
             guard let confidenceBase = CVPixelBufferGetBaseAddress(confidenceMap) else { return }
 
-            // intrinsics are calibrated for the full color camera image, not
-            // the smaller depth map, so scale them down to match or the math
-            // is wrong. found this out from a bug, center pixel was giving a
-            // big x/y offset instead of landing near zero like it should
-            let imageResolution = frame.camera.imageResolution
-            let scaleX = Float(width) / Float(imageResolution.width)
-            let scaleY = Float(height) / Float(imageResolution.height)
-
-            var intrinsics = frame.camera.intrinsics
-            intrinsics.columns.0.x *= scaleX // focal length x
-            intrinsics.columns.1.y *= scaleY // focal length y
-            intrinsics.columns.2.x *= scaleX // optical center x
-            intrinsics.columns.2.y *= scaleY // optical center y
-
             // same for every pixel in this frame, so only work these out once
-            let inverseIntrinsics = intrinsics.inverse
+            let inverseIntrinsics = frame.depthIntrinsics(width: width, height: height).inverse
             let cameraTransform = frame.camera.transform
 
             // same transform the renderer uses for the camera feed, takes
@@ -237,5 +232,24 @@ struct ARScanView: UIViewRepresentable {
             // give the renderer the updated list so the new dots show up
             renderer?.points = points
         }
+    }
+}
+
+extension ARFrame {
+    // intrinsics are calibrated for the full color camera image, not the
+    // smaller depth map, so scale them down to match or the math is wrong.
+    // found this out from a bug, center pixel was giving a big x/y offset
+    // instead of landing near zero like it should. the live scan and the
+    // frame recorder both use this so they always agree
+    func depthIntrinsics(width: Int, height: Int) -> simd_float3x3 {
+        let scaleX = Float(width) / Float(camera.imageResolution.width)
+        let scaleY = Float(height) / Float(camera.imageResolution.height)
+
+        var intrinsics = camera.intrinsics
+        intrinsics.columns.0.x *= scaleX // focal length x
+        intrinsics.columns.1.y *= scaleY // focal length y
+        intrinsics.columns.2.x *= scaleX // optical center x
+        intrinsics.columns.2.y *= scaleY // optical center y
+        return intrinsics
     }
 }
