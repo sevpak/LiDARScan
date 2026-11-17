@@ -3,6 +3,7 @@ Prints noise and size numbers for saved .scan files, so changes to the
 capture code can be compared with real numbers instead of eyeballing.
 
     python3 tools/measure_scan.py scans/*.scan
+    python3 tools/measure_scan.py --planes 3 corner.scan
     python3 tools/measure_scan.py --test
 
 A .scan file is the raw bytes of a [simd_float3] array. Each point is 16
@@ -62,6 +63,31 @@ def patch_thickness(points, center, normal):
     return np.median(spreads) if spreads else float("nan")
 
 
+def find_planes(points, count, tries=500):
+    # RANSAC: pick 3 random points, make the plane through them, and count
+    # how many points sit within 1cm of it. after a few hundred tries the
+    # plane with the most points is one of the real surfaces. take its points
+    # out and do it again for the next one. biggest surface comes out first
+    rng = np.random.default_rng(0)
+    left, found = points, []
+    for _ in range(count):
+        sample = left[rng.choice(len(left), min(len(left), 20000), replace=False)]
+        best = 0
+        for _ in range(tries):
+            a, b, c = sample[rng.choice(len(sample), 3, replace=False)]
+            normal = np.cross(b - a, c - a)
+            if np.linalg.norm(normal) < 1e-9:
+                continue  # 3 points in a line don't make a plane
+            normal /= np.linalg.norm(normal)
+            hits = np.sum(np.abs((sample - a) @ normal) < 0.01)
+            if hits > best:
+                best, point, best_normal = hits, a, normal
+        on = np.abs((left - point) @ best_normal) < FLOATER_CUTOFF
+        found.append(left[on])
+        left = left[~on]
+    return found
+
+
 def box_size(points, trim=0.0):
     # ARKit's world y points straight up (gravity), but the box can be turned
     # any way around y. try every turn from 0 to 89 degrees and keep the one
@@ -79,6 +105,17 @@ def box_size(points, trim=0.0):
         if best is None or w * d < best[0] * best[1]:
             best = (w, d)
     return sorted(best, reverse=True) + [height]
+
+
+def report_planes(path, count):
+    # for scans with more than one surface, like a room corner
+    points = load(path)
+    print(path)
+    for i, plane in enumerate(find_planes(points, count)):
+        _, rms_close, _, thickness = plane_noise(plane)
+        normal = plane_fit(plane)[1]
+        print(f"  surface {i + 1}: {len(plane)} points, facing {np.round(np.abs(normal), 2)}, "
+              f"RMS {rms_close * 1000:.2f} mm, patch thickness {thickness * 1000:.2f} mm")
 
 
 def report(path):
@@ -142,6 +179,21 @@ def test():
         box[:, 0], box[:, 2] = x, z
         w, d, h = box_size(box)
         assert abs(w - 0.3) < 0.003 and abs(d - 0.2) < 0.003 and abs(h - 0.1) < 0.003, (w, d, h)
+
+        # room corner, 3 surfaces at right angles with 2mm of fuzz each.
+        # has to find all 3 and measure each one about 2mm thick
+        m = 20000
+        u, v = rng.uniform(0, 1, (2, m))
+        fuzz = rng.normal(0, 0.002, (3, m))
+        corner = np.concatenate([np.stack([u, fuzz[0], v], 1),
+                                 np.stack([fuzz[1], u, v], 1),
+                                 np.stack([u, v, fuzz[2]], 1)])
+        planes = find_planes(corner, 3)
+        normals = sorted(np.argmax(np.abs(plane_fit(p)[1])) for p in planes)
+        assert normals == [0, 1, 2], normals
+        for p in planes:
+            thickness = plane_noise(p)[3]
+            assert abs(thickness - 0.002) < 0.0004, thickness
     print("ok")
 
 
@@ -150,6 +202,9 @@ if __name__ == "__main__":
         test()
     elif len(sys.argv) < 2:
         print(__doc__)
+    elif sys.argv[1] == "--planes":
+        for p in sys.argv[3:]:
+            report_planes(p, int(sys.argv[2]))
     else:
         for p in sys.argv[1:]:
             report(p)
