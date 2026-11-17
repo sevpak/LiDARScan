@@ -1,6 +1,6 @@
 # Progress / Plan
 
-Last updated: 11/5
+Last updated: 11/17
 
 ## 9/8
 
@@ -120,3 +120,19 @@ Skipping the rest of the cleanup (smoothed depth, averaging) since that mostly h
 - TSDF + marching cubes for the mesh, then export
 
 Prototyping on the Mac in Python first, then deciding if it goes on the phone.
+
+## 11/17
+
+Frame recorder works. Saves a `.frames` file next to each scan with depth, confidence, pose and intrinsics, only when the phone moved ~2cm or turned ~3°. About 85MB for a ceiling corner. Rebuilt the points from the frames on the Mac and they landed within like half a mm of the live points, so the recording's good.
+
+Got ICP working too (`tools/rebuild_scan.py`). Lines up each frame against everything before it, starting from ARKit's pose every time, and leaves out frames it wants to move more than 3cm. Also added `--planes` to the measure script so it can measure each surface of a corner separately.
+
+Ran the same two recordings with and without ICP. Walls went from 4.3-7.8mm down to 2.2-4.7mm, ceiling's down to 2.3-2.8mm which is about the floor fuzz from 11/5, so most of the doubling there is gone. Second scan dropped 49 of 361 frames though, gotta watch that.
+
+There's still some haze leaking past the corners, kinda like paint getting under tape. Skipping 12 pixels around the edge of the depth map cut it to about a quarter, ~0.6% of points now. Tried throwing out pixels that see the wall at a steep angle, didn't do anything. Moving on for now, TSDF should mostly average it out.
+
+**Plan going forward:**
+
+- TSDF + marching cubes on the Mac, then export OBJ/STL
+- Come back to the corner haze if it shows up in the mesh. Could only use the middle of each frame like the brush, or filter where the depth bends sharp
+- Tune `MATCH_DISTANCE` if scans keep dropping a bunch of frames
