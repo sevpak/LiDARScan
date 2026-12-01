@@ -6,3 +6,4 @@ DerivedData/
 .swiftpm/
 *.moved-aside
 Package.resolved
+__pycache__/
