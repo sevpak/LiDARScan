@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}{{ scan.name | scan_date }}{% endblock %}
+{% block body %}
+<p><a href="{{ url_for('library') }}">&larr; Scans</a></p>
+<h1>{{ scan.name | scan_date }}</h1>
+<div id="viewer"
+     data-scan-url="{{ url_for('scan_file', scan_id=scan.id, ext='scan') }}"
+     data-obj-url="{{ url_for('scan_file', scan_id=scan.id, ext='obj') if scan.has_mesh else '' }}"></div>
+<div class="actions">
+  <a class="button" href="{{ url_for('scan_file', scan_id=scan.id, ext='scan') }}?dl=1">Download .scan</a>
+  {% if scan.has_mesh %}
+  <a class="button" href="{{ url_for('scan_file', scan_id=scan.id, ext='obj') }}?dl=1">Download OBJ</a>
+  <a class="button" href="{{ url_for('scan_file', scan_id=scan.id, ext='stl') }}?dl=1">Download STL</a>
+  {% endif %}
+  <form method="post" action="{{ url_for('delete_scan', scan_id=scan.id) }}"
+        onsubmit="return confirm('Delete this scan from the server?')">
+    <button class="danger">Delete</button>
+  </form>
+</div>
+<!-- three.js straight from a CDN, pinned so it can't change under us -->
+<script type="importmap">
+  {"imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }}
+</script>
+<script type="module" src="{{ url_for('static', filename='viewer.js') }}"></script>
+{% endblock %}
