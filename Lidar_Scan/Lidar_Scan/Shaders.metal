@@ -75,3 +75,31 @@ vertex PointVertexOut pointVertex(uint vid [[vertex_id]],
 fragment float4 pointFragment() {
     return float4(0, 1, 1, 1);
 }
+
+struct MeshVertexOut {
+    float4 position [[position]];
+    float3 world; // where this spot is in the world, for the shading below
+};
+
+// same as pointVertex but for the mesh's corners. the triangles get
+// filled in between them by the GPU
+vertex MeshVertexOut meshVertex(uint vid [[vertex_id]],
+                                const device float3 *vertices [[buffer(0)]],
+                                constant float4x4 &viewProjection [[buffer(1)]]) {
+    MeshVertexOut out;
+    out.position = viewProjection * float4(vertices[vid], 1);
+    out.world = vertices[vid];
+    return out;
+}
+
+// light grey, darker the more a triangle turns away from a light up and
+// off to the side. dfdx / dfdy are how much the world position changes
+// to the next pixel over and down, both lie flat on the triangle, so
+// crossing them gives the way it faces without storing normals. that's
+// also why each triangle shows up as its own flat facet. abs() so both
+// sides of a wall get lit. light direction and numbers are tune by eye
+fragment float4 meshFragment(MeshVertexOut in [[stage_in]]) {
+    float3 n = normalize(cross(dfdx(in.world), dfdy(in.world)));
+    float light = 0.35 + 0.65 * abs(dot(n, normalize(float3(0.4, 1.0, 0.6))));
+    return float4(float3(0.85) * light, 1);
+}
