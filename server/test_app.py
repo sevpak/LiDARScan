@@ -17,7 +17,8 @@ NAME = "2026-12-01T15-12-00Z"
 SCAN = b"\x00" * 32  # 2 points, 16 bytes each
 
 
-class ApiTests(unittest.TestCase):
+# shared setup and helpers, no tests of its own
+class Base(unittest.TestCase):
     def setUp(self):
         self.dir = tempfile.mkdtemp()
         self.app = create_app(self.dir)
@@ -40,6 +41,8 @@ class ApiTests(unittest.TestCase):
             data[key] = (io.BytesIO(body), f"x.{key}")
         return self.c.post("/api/scans", data=data, headers={"Authorization": f"Bearer {token}"})
 
+
+class ApiTests(Base):
     def test_signup_login_token(self):
         self.assertTrue(self.signup())
         r = self.c.post("/api/login", json={"email": "a@b.com", "password": "pw"})
@@ -91,7 +94,42 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.upload(t, scan=SCAN).status_code, 401)
 
 
-class SiteTests(ApiTests):
+class PullTests(Base):
+    def auth(self, token):
+        return {"Authorization": f"Bearer {token}"}
+
+    def test_list_mine(self):
+        ta, tb = self.signup("a@b.com"), self.signup("b@b.com")
+        self.upload(ta, scan=SCAN, obj=b"v 0 0 0\n")
+        self.upload(tb, name="other", scan=SCAN)
+        r = self.c.get("/api/scans", headers=self.auth(ta))
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual([(s["name"], s["has_mesh"]) for s in r.get_json()], [(NAME, True)])
+        self.assertIn("id", r.get_json()[0])
+
+    def test_download_mine(self):
+        t = self.signup()
+        scan_id = self.upload(t, scan=SCAN, obj=b"v 0 0 0\n").get_json()["id"]
+        self.assertEqual(self.c.get(f"/api/scans/{scan_id}/file.scan", headers=self.auth(t)).data, SCAN)
+        self.assertEqual(self.c.get(f"/api/scans/{scan_id}/file.obj", headers=self.auth(t)).data, b"v 0 0 0\n")
+        # no stl uploaded
+        self.assertEqual(self.c.get(f"/api/scans/{scan_id}/file.stl", headers=self.auth(t)).status_code, 404)
+
+    def test_pull_other_user_404(self):
+        ta, tb = self.signup("a@b.com"), self.signup("b@b.com")
+        scan_id = self.upload(ta, scan=SCAN).get_json()["id"]
+        self.assertEqual(self.c.get(f"/api/scans/{scan_id}/file.scan", headers=self.auth(tb)).status_code, 404)
+
+    def test_pull_needs_token(self):
+        t = self.signup()
+        scan_id = self.upload(t, scan=SCAN).get_json()["id"]
+        for url in ["/api/scans", f"/api/scans/{scan_id}/file.scan"]:
+            r = self.c.get(url, headers=self.auth("nope"))
+            self.assertEqual(r.status_code, 401, url)
+            self.assertIsNotNone(r.get_json())
+
+
+class SiteTests(Base):
     # site signup through the form, then grab a token for that same user
     # through the API so we can upload as them
     def site_user(self, email):

@@ -155,6 +155,28 @@ def create_app(data_dir):
         db().commit()
         return jsonify(id=scan_id), 201
 
+    # for pulling scans down to another phone. the list, then each file
+    @app.get("/api/scans")
+    def api_list():
+        user_id = token_user()
+        if user_id is None:
+            return jsonify(error="not signed in"), 401
+        rows = db().execute("SELECT id, name, has_mesh FROM scans WHERE user_id = ? ORDER BY name DESC",
+                            (user_id,)).fetchall()
+        return jsonify([{"id": r["id"], "name": r["name"], "has_mesh": bool(r["has_mesh"])} for r in rows])
+
+    @app.get("/api/scans/<int:scan_id>/file.<ext>")
+    def api_file(scan_id, ext):
+        user_id = token_user()
+        if user_id is None:
+            return jsonify(error="not signed in"), 401
+        # same as the site, someone else's scan is just a 404
+        row = db().execute("SELECT id FROM scans WHERE id = ? AND user_id = ?", (scan_id, user_id)).fetchone()
+        path = scan_path(user_id, scan_id, ext)
+        if row is None or ext not in EXTS or not os.path.exists(path):
+            return jsonify(error="not found"), 404
+        return send_file(path)
+
     # ---- the site ----
 
     # sessions are a signed cookie, so the key has to stay the same across

@@ -50,11 +50,28 @@ One Flask app in `server/`, does both the site and the API the app talks to.
 
 ## App
 
+- Scanning, meshing and the library all work without signing in. Signing in only matters for uploading and pulling scans
 - `ScanServer.swift` (my call on name): base URL, sign up, sign in, upload, all `URLSession`. Token saved in the Keychain
 - Server URL is just a constant with the static IP (my call)
 - Upload button in `ScanViewerView` next to Export mesh. If I'm not signed in it pops up the sign in / sign up sheet first (my call)
 - Sign out in the library's toolbar (my call)
 - Not showing an "already uploaded" mark in the library for now
+
+## Pulling scans to another phone
+
+Added later. Sign into the same account on a second phone and pull down the scans that are on the site, so they show up in that phone's library like normal.
+
+- **Server**: two more API routes, both with the bearer token
+  - `GET /api/scans`: my scans as `[{"id", "name", "has_mesh"}]`
+  - `GET /api/scans/<id>/file.<ext>`: same owner check as the site, someone else's scan is a 404
+- **App**: "Download from account" button in the library toolbar. Not signed in pops up the sign in sheet first. It lists my scans, skips any name the phone already has, and downloads the rest into the scans folder. Says how many it pulled when it's done
+  - mesh files get downloaded before the `.scan`, since the library only lists `.scan` files, so a pull that dies halfway never shows a scan missing its mesh (my call)
+  - sets each file's modified date from the scan's name, since the library sorts and labels by modified date and otherwise every pulled scan would say today (my call)
+- Nothing automatic, only when I hit the button
+- Deletes still don't sync either way
+- Pulled scans don't have `.frames` so the phone can't re-mesh them, it can still view and export the points and whatever mesh was already uploaded. Fine for now
+
+Server part can go in right away. App part goes with the upload work since it touches `ScanStore` and `ScanLibraryView`, which wait on `tsdf` getting merged.
 
 ## GCP setup
 
