@@ -145,6 +145,15 @@ class SiteTests(ApiTests):
         self.assertEqual(self.rows("SELECT * FROM scans"), [])
         self.assertEqual(os.listdir(os.path.join(self.dir, "1")), [])
 
+    def test_reupload_after_remove(self):
+        # removing from the site and uploading the same scan again from the
+        # phone brings it back, that's the demo
+        t = self.site_user("a@b.com")
+        scan_id = self.upload(t, scan=SCAN).get_json()["id"]
+        self.c.post(f"/scans/{scan_id}/delete")
+        self.assertEqual(self.upload(t, scan=SCAN).status_code, 201)
+        self.assertIn("2 points", self.c.get("/").get_data(as_text=True))
+
     def test_bad_ext(self):
         t = self.site_user("a@b.com")
         scan_id = self.upload(t, scan=SCAN).get_json()["id"]

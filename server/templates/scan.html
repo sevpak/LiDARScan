@@ -13,8 +13,8 @@
   <a class="button" href="{{ url_for('scan_file', scan_id=scan.id, ext='stl') }}?dl=1">Download STL</a>
   {% endif %}
   <form method="post" action="{{ url_for('delete_scan', scan_id=scan.id) }}"
-        onsubmit="return confirm('Delete this scan from the server?')">
-    <button class="danger">Delete</button>
+        onsubmit="return confirm('Remove this scan from the site? The copy on your phone stays, you can upload it again.')">
+    <button class="danger">Remove from site</button>
   </form>
 </div>
 <!-- three.js straight from a CDN, pinned so it can't change under us -->
