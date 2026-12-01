@@ -1,0 +1,20 @@
+# systemd service so the server starts on boot and comes back if it dies.
+# copy to /etc/systemd/system/ then: systemctl enable --now scan-server
+[Unit]
+Description=Lidar scan server
+After=network.target
+
+[Service]
+User=scans
+WorkingDirectory=/opt/scan-server
+# SECRET_KEY and SCAN_DATA live in here so the key isn't in the repo
+EnvironmentFile=/etc/scan-server/env
+# lets a normal user listen on 443 without running as root
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+# long timeout since big uploads over cell data can take a while
+ExecStart=/opt/scan-server/venv/bin/gunicorn -w 2 -b 0.0.0.0:443 --timeout 300 \
+    --certfile /etc/scan-server/fullchain.pem --keyfile /etc/scan-server/privkey.pem app:app
+Restart=always
+
+[Install]
+WantedBy=multi-user.target
