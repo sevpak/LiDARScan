@@ -33,6 +33,13 @@ enum ScanServer {
 
     static var isSignedIn: Bool { token != nil }
 
+    // which account, for the settings page. not secret so plain
+    // UserDefaults is fine, the token is what actually signs you in
+    private(set) static var email: String? {
+        get { UserDefaults.standard.string(forKey: "scanServerEmail") }
+        set { UserDefaults.standard.set(newValue, forKey: "scanServerEmail") }
+    }
+
     static func signUp(email: String, password: String) async throws {
         try await account("signup", email: email, password: password)
     }
@@ -48,6 +55,17 @@ enum ScanServer {
             _ = try? await send(authed("api/logout", method: "POST"))
         }
         token = nil
+        email = nil
+    }
+
+    /// Every scan on the account, keyed by its date name so the library and
+    /// viewer can look theirs up. nil when signed out or anything goes wrong
+    /// (no internet etc), which just means "don't know", not an error.
+    static func remoteScans() async -> [String: RemoteScan]? {
+        guard let request = try? authed("api/scans"),
+              let (data, code) = try? await send(request), code == 200,
+              let list = try? RemoteScan.decoder.decode([RemoteScan].self, from: data) else { return nil }
+        return Dictionary(list.map { ($0.name, $0) }, uniquingKeysWith: { a, _ in a })
     }
 
     /// Sends a scan up, plus its mesh files if it has them. Uploading the
@@ -69,6 +87,9 @@ enum ScanServer {
         }
         let name = url.deletingPathExtension().lastPathComponent
         part("name", Data(name.utf8))
+        if let title = ScanStore.title(of: url) {
+            part("title", Data(title.utf8))
+        }
         for ext in ["scan", "obj", "stl"] {
             let file = url.deletingPathExtension().appendingPathExtension(ext)
             if let data = try? Data(contentsOf: file) {
@@ -84,10 +105,9 @@ enum ScanServer {
     /// Downloads every scan on the account that this phone doesn't have yet.
     /// Returns how many it got.
     static func pullMissing() async throws -> Int {
-        struct Remote: Decodable { let id: Int; let name: String; let has_mesh: Bool }
         let (data, code) = try await send(authed("api/scans"))
         guard code == 200 else { throw ScanServerError.server(code) }
-        let remote = try JSONDecoder().decode([Remote].self, from: data)
+        let remote = try RemoteScan.decoder.decode([RemoteScan].self, from: data)
 
         var pulled = 0
         for scan in remote {
@@ -114,6 +134,9 @@ enum ScanServer {
                     try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: dest.path)
                 }
             }
+            // name and thumbnail come along too
+            try? ScanStore.setTitle(scan.title, for: url)
+            ScanStore.makeThumbnail(for: url)
             pulled += 1
         }
         return pulled
@@ -131,6 +154,7 @@ enum ScanServer {
         case 200:
             struct Reply: Decodable { let token: String }
             token = try JSONDecoder().decode(Reply.self, from: data).token
+            self.email = email
         case 401: throw ScanServerError.badLogin
         case 409: throw ScanServerError.emailTaken
         default: throw ScanServerError.server(code)
@@ -158,6 +182,7 @@ enum ScanServer {
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 && request.value(forHTTPHeaderField: "Authorization") != nil {
             token = nil
+            email = nil
             throw ScanServerError.notSignedIn
         }
         return (data, code)

@@ -27,6 +27,7 @@ struct AppCheck {
     static func main() throws {
         try testTitles()
         testThumbnail()
+        try testUploadStatus()
         print("ok")
     }
 
@@ -97,5 +98,26 @@ struct AppCheck {
 
         let big = (0..<100_000).map { _ in simd_float3(.random(in: -1...1), .random(in: -1...1), .random(in: -1...1)) }
         check((Thumbnail.png(for: big)?.count ?? .max) < 20_000, "100k points thumbnail under 20 KB")
+    }
+
+    static func testUploadStatus() throws {
+        let json = Data(#"[{"id":1,"name":"n","title":"t","has_mesh":true,"uploaded_at":"2026-12-01T15:12:01Z"}]"#.utf8)
+        let list = try RemoteScan.decoder.decode([RemoteScan].self, from: json)
+        check(list.count == 1 && list[0].title == "t" && list[0].has_mesh, "list decodes")
+        let up = list[0].uploaded_at
+        check(up == ISO8601DateFormatter().date(from: "2026-12-01T15:12:01Z"), "uploaded_at decodes")
+
+        func remote(mesh: Bool) -> RemoteScan {
+            RemoteScan(id: 1, name: "n", title: "", has_mesh: mesh, uploaded_at: up)
+        }
+        check(UploadStatus.of(objModified: nil, remote: nil) == .notUploaded, "not on the site")
+        check(UploadStatus.of(objModified: up, remote: nil) == .notUploaded, "not on the site even with a mesh")
+        check(UploadStatus.of(objModified: nil, remote: remote(mesh: false)) == .upToDate, "no mesh anywhere")
+        check(UploadStatus.of(objModified: up, remote: remote(mesh: false)) == .meshNewer, "site has no mesh yet")
+        check(UploadStatus.of(objModified: up - 10, remote: remote(mesh: true)) == .upToDate, "mesh from before the upload")
+        // server rounds uploaded_at up to the second, so a mesh saved 0.4s
+        // before the upload (same second) has to still count as up to date
+        check(UploadStatus.of(objModified: up - 0.4, remote: remote(mesh: true)) == .upToDate, "same second as upload")
+        check(UploadStatus.of(objModified: up + 5, remote: remote(mesh: true)) == .meshNewer, "remeshed after upload")
     }
 }
