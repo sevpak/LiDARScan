@@ -149,6 +149,10 @@ Scanned a tower fan and it had a flap hanging off the side and some floating blo
 
 Some holes left in the fan but that's mostly me missing spots while scanning.
 
+Got a scan server up so I can get scans off the phone without AirDrop. Flask on a free e2-micro on GCP, no domain, HTTPS straight on the IP with a Let's Encrypt IP cert. Those only last 6 days so there's a timer that renews it.
+
+App can sign up / sign in and upload a scan with its mesh, the site shows your scans with a 3D viewer (points or mesh) and download buttons. Uploading the same scan again just replaces it. Added Remove from site so I can show uploading again without deleting it off the phone. Also a Download from account button so a second phone can pull everything down. Everything else still works without signing in.
+
 **Plan going forward:**
 
 - Export the fan, open it in Blender and SolidWorks, check it comes in at the right size. Measure the real fan with a tape measure and compare, that's the last part of the MVP
@@ -158,3 +162,5 @@ Some holes left in the fan but that's mostly me missing spots while scanning.
 - Fill holes so the STL is watertight
 - Come back to ICP if a scan needs it, maybe only match surfaces facing the same way
 - Color last
+- Upload status in the app so it's obvious what's on the site already
+- Clean up the app UI, it's pretty plain and doesn't tell you much
