@@ -1,6 +1,6 @@
 # Progress / Plan
 
-Last updated: 11/17
+Last updated: 12/1
 
 ## 9/8
 
@@ -136,3 +136,25 @@ There's still some haze leaking past the corners, kinda like paint getting under
 - TSDF + marching cubes on the Mac, then export OBJ/STL
 - Come back to the corner haze if it shows up in the mesh. Could only use the middle of each frame like the brush, or filter where the depth bends sharp
 - Tune `MATCH_DISTANCE` if scans keep dropping a bunch of frames
+
+## 12/1
+
+Meshing works on the phone now. Open a saved scan, tap Make mesh, and it does TSDF + marching cubes right there, no Mac. Saves an .obj and .stl next to the scan and there's a share button to export them. Wrote `tools/make_mesh.py` with Open3D first as the answer key, the Swift version matches it within 1mm on ~99% of vertices with ICP off.
+
+First try on the phone took 10-20 min. Turns out Xcode builds Debug by default which turns off the optimizer, and that stays on the phone even opening the app from the home screen. Switched the scheme to Release and it's ~10s.
+
+Mesh first showed up as a giant fan of spikes. `SIMD3<UInt32>` gets padded to 4 numbers but the GPU reads 3 at a time, so it read the padding as corner 0. Same padding thing as the points from 11/3.
+
+Scanned a tower fan and it had a flap hanging off the side and some floating blobs. Flap was ICP's fault, without it the fan came out clean. A corner has 3 walls to line up against, the fan's mostly floor and one skinny post so ICP can slide frames the wrong way and still fit. Made ICP a switch, off by default. Blobs were small loose pieces, so anything under 5% of the biggest piece gets dropped after meshing now. 662 pieces down to 6.
+
+Some holes left in the fan but that's mostly me missing spots while scanning.
+
+**Plan going forward:**
+
+- Export the fan, open it in Blender and SolidWorks, check it comes in at the right size. Measure the real fan with a tape measure and compare, that's the last part of the MVP
+- Scan a box too since flat sides and sharp edges are easier to measure
+- Show what's been covered while scanning so I stop missing spots
+- Cut the floor off so the export is just the object
+- Fill holes so the STL is watertight
+- Come back to ICP if a scan needs it, maybe only match surfaces facing the same way
+- Color last

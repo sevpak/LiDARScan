@@ -8,7 +8,9 @@ Right now it builds a point cloud live while you scan. Each frame it reads ARKit
 
 Saved scans show up in the library with the date and how many points they have. Tapping one opens it in a grey void instead of over the camera, since an old scan can't be lined back up with the real world. Drag with one finger to spin it, two fingers to move it around, and pinch to zoom. The button in the top right puts the view back to how it started. Swipe left on a scan in the library to delete it.
 
-`tools/measure_scan.py` measures saved scans so changes can be compared with actual numbers instead of eyeballing. Pull scans off the phone with `xcrun devicectl device copy from --device <device id> --domain-type appDataContainer --domain-identifier <bundle id> --source Documents/scans --destination <folder>` (the folder has to exist already), then run `python3 tools/measure_scan.py <folder>/*.scan`. It prints how flat and thick a wall or floor came out and how big a box is. Needs numpy.
+Scans saved since the frame recorder also have a `.frames` file with the raw depth, confidence and camera position for each keyframe. Opening one of those shows a Make mesh button. It fuses all the frames into one surface (TSDF), turns that into triangles (marching cubes), drops little loose bits, and saves an .obj and .stl next to the scan. The share button in the top right exports both. Remesh runs it again, and the switch above it turns on ICP, which lines the frames up with each other first. ICP's off by default, it helps on room corners but can make single objects worse.
+
+The `tools` folder has Python scripts for checking scans on the Mac. `measure_scan.py` measures saved scans so changes can be compared with actual numbers instead of eyeballing, `rebuild_scan.py` rebuilds a scan from its `.frames`, and `make_mesh.py` meshes one with Open3D. `mesh_check.sh` builds the app's Swift meshing code on the Mac and tests it. Pull scans off the phone with `xcrun devicectl device copy from --device <device id> --domain-type appDataContainer --domain-identifier <bundle id> --source Documents/scans --destination <folder>` (the folder has to exist already), then run `python3 tools/measure_scan.py <folder>/*.scan`. It prints how flat and thick a wall or floor came out and how big a box is. Needs numpy.
 
 Technologies used:
 
@@ -17,7 +19,7 @@ Technologies used:
 - Metal / MetalKit
 - simd
 - SwiftUI
-- Python + numpy (measuring scans)
+- Python + numpy, scipy, Open3D (checking scans on the Mac)
 
 ## Running it
 
@@ -60,4 +62,5 @@ git clone https://github.com/sevpak/capstone-lidar-app.git
 1. In Xcode's toolbar at the top, pick your phone as the run destination.
 2. Hit Run (arrow button) in the top left. The first build takes a minute or two.
 3. With a free account, the first launch gets blocked with an "Untrusted Developer" message. On your phone, go to Settings > General > VPN & Device Management, tap your Apple ID under Developer App, and trust it. Then open the app again.
-4. Allow camera access when it asks.
+4. Meshing is really slow in a Debug build. Go to Product > Scheme > Edit Scheme > Run > Info and set Build Configuration to Release.
+5. Allow camera access when it asks.
