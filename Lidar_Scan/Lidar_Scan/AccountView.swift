@@ -9,12 +9,14 @@ import SwiftUI
 
 /// Account & settings page, from the person button in the library. Shows
 /// which account you're signed in with (or the sign in form), the ICP
-/// meshing setting, and how much space scans take on the phone.
+/// meshing setting, the color recording setting, how much space scans take
+/// on the phone, and which build this is.
 struct AccountView: View {
     @State private var email = ScanServer.email
     @State private var signedIn = ScanServer.isSignedIn
     @State private var working = false
     @AppStorage("useICP") private var useICP = false
+    @AppStorage("recordColor") private var recordColor = true
 
     private let storage = ScanStore.storageSummary()
 
@@ -43,9 +45,23 @@ struct AccountView: View {
                 Text("Slower. Fixes drift on longer scans, can drop frames it can't match.")
             }
 
+            Section {
+                Toggle("Record color", isOn: $recordColor)
+            } header: {
+                Text("Scanning")
+            } footer: {
+                Text("Saves the camera image with each frame for lining up and sharpening scans later. About 100 MB more per scan.")
+            }
+
             Section("Storage") {
                 LabeledContent("Scans on this phone",
                                value: "\(storage.count) · \(ByteCountFormatter.string(fromByteCount: storage.bytes, countStyle: .file))")
+            }
+
+            // which build is on the phone, see ScanStore.appVersion
+            Section("About") {
+                LabeledContent("Version", value: ScanStore.appVersion)
+                LabeledContent("Built", value: ScanStore.appBuilt.formatted(date: .abbreviated, time: .shortened))
             }
         }
         .navigationTitle("Account & Settings")

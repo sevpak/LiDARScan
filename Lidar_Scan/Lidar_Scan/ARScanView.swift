@@ -58,6 +58,8 @@ struct ARScanView: UIViewRepresentable {
         var points = 0
         var frames = 0
         var distance: Float?  // meters to whatever's in the middle of the screen
+        var fps: Double?      // frames ARKit handed us in the last second, should be ~60
+        var thermal = ProcessInfo.ThermalState.nominal  // how hot the phone is
     }
 
     class Coordinator: NSObject, ARSessionDelegate {
@@ -92,6 +94,17 @@ struct ARScanView: UIViewRepresentable {
         let recorder = FrameRecorder()
 
         private var frameCount = 0
+
+        // how many frames ARKit actually hands us each second, to check if
+        // something is slowing it down (should be ~60). goes in the info panel
+        private var lastFPS: Double?
+        private var statsStart = Date()
+        private var statsFrames = 0
+        // every second's rate while recording, for the .info file on save
+        private(set) var recordingFPS: [Double] = []
+        // worst the phone got while recording. a hot phone slows itself down,
+        // which hurts tracking
+        private(set) var worstThermal = ProcessInfo.ThermalState.nominal
 
         // every point kept so far, in world space. ContentView reads this
         // when the save button fires
@@ -132,6 +145,8 @@ struct ARScanView: UIViewRepresentable {
         func reset() {
             points.removeAll()
             filledVoxels.removeAll()
+            recordingFPS.removeAll()
+            worstThermal = .nominal
             renderer?.points = points
             recorder.reset()
         }
@@ -150,12 +165,14 @@ struct ARScanView: UIViewRepresentable {
         }
 
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
+            countFrame()
             // info panel, 4 times a second is plenty for numbers. runs while
             // stopped too so the distance shows before you hit record
             if let onStats, Date().timeIntervalSince(lastStats) > 0.25 {
                 lastStats = Date()
                 onStats(ScanStats(points: points.count, frames: recorder.keptCount,
-                                  distance: centerDepth(frame)))
+                                  distance: centerDepth(frame), fps: lastFPS,
+                                  thermal: ProcessInfo.processInfo.thermalState))
             }
 
             // stopped just means skip adding points. the session keeps
@@ -265,6 +282,39 @@ struct ARScanView: UIViewRepresentable {
 
             // give the renderer the updated list so the new dots show up
             renderer?.points = points
+        }
+    }
+}
+
+extension ARScanView.Coordinator {
+    // called for every frame ARKit gives us. once a second works out the
+    // rate, and while recording keeps it and the phone's temperature for
+    // the .info file
+    fileprivate func countFrame() {
+        statsFrames += 1
+        let elapsed = Date().timeIntervalSince(statsStart)
+        guard elapsed >= 1 else { return }
+        let fps = Double(statsFrames) / elapsed
+        statsFrames = 0
+        statsStart = Date()
+        let thermal = ProcessInfo.processInfo.thermalState
+        if isRecording {
+            recordingFPS.append(fps)
+            if thermal.rawValue > worstThermal.rawValue { worstThermal = thermal }
+        }
+        lastFPS = fps
+    }
+}
+
+extension ProcessInfo.ThermalState {
+    // nominal and fair are fine, serious and critical mean it's slowing down
+    var name: String {
+        switch self {
+        case .nominal: "cool"
+        case .fair: "warm"
+        case .serious: "hot"
+        case .critical: "very hot"
+        @unknown default: "unknown"
         }
     }
 }
