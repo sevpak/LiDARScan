@@ -33,41 +33,8 @@ nonisolated enum Frames {
     // skip this many pixels around the edge, they made haze past corners
     static let border = 12
 
-    static func load(_ url: URL) throws -> [RecordedFrame] {
-        // mapped means the file isn't read into memory all at once, the
-        // system pages it in as we go. recordings can be 300MB+
-        let data = try Data(contentsOf: url, options: .alwaysMapped)
-        guard data.count >= 108 else { return [] }
-        let width = Int(data.loadLE(UInt32.self, at: 100))
-        let height = Int(data.loadLE(UInt32.self, at: 104))
-        let pixels = width * height
-        let size = 108 + pixels * 5
-        // whole chunks only. if the app died mid write the last one is cut
-        // short, just leave it off
-        let count = data.count / size
-
-        var frames: [RecordedFrame] = []
-        frames.reserveCapacity(count)
-        for i in 0..<count {
-            let start = i * size
-            // saved column by column, same order simd stores them in
-            var f = [Float](repeating: 0, count: 25)
-            for j in 0..<25 { f[j] = data.loadLE(Float.self, at: start + j * 4) }
-            let pose = simd_float4x4(columns: (
-                SIMD4(f[0], f[1], f[2], f[3]), SIMD4(f[4], f[5], f[6], f[7]),
-                SIMD4(f[8], f[9], f[10], f[11]), SIMD4(f[12], f[13], f[14], f[15])))
-            let intrinsics = simd_float3x3(columns: (
-                SIMD3(f[16], f[17], f[18]), SIMD3(f[19], f[20], f[21]), SIMD3(f[22], f[23], f[24])))
-
-            let depthStart = start + 108
-            let confStart = depthStart + pixels * 4
-            var depth = [Float](repeating: 0, count: pixels)
-            _ = depth.withUnsafeMutableBytes { data.copyBytes(to: $0, from: depthStart..<confStart) }
-            let confidence = [UInt8](data[confStart..<confStart + pixels])
-            frames.append(RecordedFrame(pose: pose, intrinsics: intrinsics, width: width,
-                                        height: height, depth: depth, confidence: confidence))
-        }
-        return frames
+    static func load(_ url: URL) throws -> FrameFile {
+        try FrameFile(url)
     }
 
     // the depth reading at pixel (x, y), or nil if it gets thrown out
@@ -100,6 +67,59 @@ nonisolated enum Frames {
 
     static func toWorld(_ T: simd_float4x4, _ points: [simd_float3]) -> [simd_float3] {
         points.map { simd_make_float3(T * simd_float4($0, 1)) }
+    }
+}
+
+/// The frames in a .frames file, read one at a time only when asked for.
+/// Used to copy every frame into memory up front, which was over 2GB for a
+/// big scan (a whole truck, 8800 frames) and got the app killed. Works like
+/// an array (frames[i], frames.count, for f in frames) so nothing else had
+/// to change.
+nonisolated struct FrameFile: RandomAccessCollection {
+    // mapped means the file isn't read into memory all at once, the system
+    // pages it in from storage as it gets used and can drop those pages
+    // again when it needs the memory
+    private let data: Data
+    private let width: Int, height: Int, size: Int
+    let startIndex = 0
+    let endIndex: Int
+
+    init(_ url: URL) throws {
+        data = try Data(contentsOf: url, options: .alwaysMapped)
+        width = data.count >= 108 ? Int(data.loadLE(UInt32.self, at: 100)) : 0
+        height = data.count >= 108 ? Int(data.loadLE(UInt32.self, at: 104)) : 0
+        size = 108 + width * height * 5
+        // whole chunks only. if the app died mid write the last one is cut
+        // short, just leave it off
+        endIndex = data.count >= 108 ? data.count / size : 0
+    }
+
+    // just the camera poses, without reading any depth
+    var poses: [simd_float4x4] { indices.map { pose(at: $0 * size) } }
+
+    subscript(i: Int) -> RecordedFrame {
+        let start = i * size
+        // saved column by column, same order simd stores them in
+        var f = [Float](repeating: 0, count: 9)
+        for j in 0..<9 { f[j] = data.loadLE(Float.self, at: start + 64 + j * 4) }
+        let intrinsics = simd_float3x3(columns: (
+            SIMD3(f[0], f[1], f[2]), SIMD3(f[3], f[4], f[5]), SIMD3(f[6], f[7], f[8])))
+        let pixels = width * height
+        let depthStart = start + 108
+        let confStart = depthStart + pixels * 4
+        var depth = [Float](repeating: 0, count: pixels)
+        _ = depth.withUnsafeMutableBytes { data.copyBytes(to: $0, from: depthStart..<confStart) }
+        let confidence = [UInt8](data[confStart..<confStart + pixels])
+        return RecordedFrame(pose: pose(at: start), intrinsics: intrinsics, width: width,
+                             height: height, depth: depth, confidence: confidence)
+    }
+
+    private func pose(at start: Int) -> simd_float4x4 {
+        var f = [Float](repeating: 0, count: 16)
+        for j in 0..<16 { f[j] = data.loadLE(Float.self, at: start + j * 4) }
+        return simd_float4x4(columns: (
+            SIMD4(f[0], f[1], f[2], f[3]), SIMD4(f[4], f[5], f[6], f[7]),
+            SIMD4(f[8], f[9], f[10], f[11]), SIMD4(f[12], f[13], f[14], f[15])))
     }
 }
 

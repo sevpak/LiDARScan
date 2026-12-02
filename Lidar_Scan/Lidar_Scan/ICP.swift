@@ -22,8 +22,10 @@ nonisolated enum ICP {
 
     /// Fixed poses for every frame, and which frames to keep (false = ICP
     /// wanted to move it more than 3cm, so it's left out). progress goes 0 to 1.
-    static func lineUp(_ frames: [RecordedFrame],
-                       progress: (Double) -> Void = { _ in }) -> (poses: [simd_float4x4], keep: [Bool]) {
+    // works on a plain [RecordedFrame] (the checks) or a FrameFile (the app)
+    static func lineUp<Recording: RandomAccessCollection<RecordedFrame>>(
+        _ frames: Recording, progress: (Double) -> Void = { _ in }
+    ) -> (poses: [simd_float4x4], keep: [Bool]) where Recording.Index == Int {
         var fixed = frames.map(\.pose)
         var keep = [Bool](repeating: true, count: frames.count)
         // running sum + count of the points in each 5mm cube. the model is

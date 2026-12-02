@@ -27,8 +27,12 @@ nonisolated final class TSDFVolume {
     // thread. it can't check that itself, but it's safe since integrate only
     // ever gives each block to one thread at a time
     final class Block: @unchecked Sendable {
-        var tsdf = [Float](repeating: 0, count: side * side * side)    // -1 to 1, distance / trunc
-        var weight = [Float](repeating: 0, count: side * side * side)  // how many frames voted, 0 = never seen
+        // 2 bytes each instead of 4, half the memory (a truck scan's TSDF was
+        // 2GB and got the app killed). Float16 has ~3 digits, plenty for a
+        // number between -1 and 1 (0.001 of 1.2cm is 0.012mm). the count is
+        // a whole number so UInt16, good up to 65535 frames
+        var tsdf = [Float16](repeating: 0, count: side * side * side)   // -1 to 1, distance / trunc
+        var weight = [UInt16](repeating: 0, count: side * side * side)  // how many frames voted, 0 = never seen
     }
     private(set) var blocks: [SIMD3<Int32>: Block] = [:]
 
@@ -98,9 +102,11 @@ nonisolated final class TSDFVolume {
                 // way behind the surface, this frame can't see there
                 if sdf < -trunc { continue }
                 let i = (z * Self.side + y) * Self.side + x
-                let w = block.weight[i]
-                block.tsdf[i] = (block.tsdf[i] * w + min(1, sdf / trunc)) / (w + 1)
-                block.weight[i] = w + 1
+                // math in normal Floats, only stored small
+                let w = Float(block.weight[i])
+                if w >= 65535 { continue }
+                block.tsdf[i] = Float16((Float(block.tsdf[i]) * w + min(1, sdf / trunc)) / (w + 1))
+                block.weight[i] += 1
             }}}
         }
     }
@@ -114,7 +120,7 @@ nonisolated final class TSDFVolume {
             let block = Block()
             for z in 0..<Self.side { for y in 0..<Self.side { for x in 0..<Self.side {
                 let i = (z * Self.side + y) * Self.side + x
-                block.tsdf[i] = Swift.max(-1, Swift.min(1, sdf(center(key, x, y, z)) / trunc))
+                block.tsdf[i] = Float16(Swift.max(-1, Swift.min(1, sdf(center(key, x, y, z)) / trunc)))
                 block.weight[i] = 1
             }}}
             blocks[key] = block
