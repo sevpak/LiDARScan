@@ -30,6 +30,11 @@ struct ScanViewerView: View {
     // app launches. off by default, see MeshBuilder
     @AppStorage("useICP") private var useICP = false
 
+    // uploading to the scan server
+    @State private var uploading = false
+    @State private var showSignIn = false
+    @State private var uploadMessage: String?
+
     private func sibling(_ ext: String) -> URL { url.deletingPathExtension().appendingPathExtension(ext) }
     private var hasFrames: Bool { FileManager.default.fileExists(atPath: sibling("frames").path) }
 
@@ -46,6 +51,21 @@ struct ScanViewerView: View {
                     ToolbarItem(placement: .topBarTrailing) {
                         ShareLink(items: [sibling("obj"), sibling("stl")]) {
                             Label("Export mesh", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                }
+                // sends the scan (and mesh if there is one) to the site. hidden
+                // while meshing so it can't send half finished mesh files
+                if meshTask == nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        if uploading {
+                            ProgressView()
+                        } else {
+                            Button {
+                                if ScanServer.isSignedIn { upload() } else { showSignIn = true }
+                            } label: {
+                                Label("Upload", systemImage: "icloud.and.arrow.up")
+                            }
                         }
                     }
                 }
@@ -86,6 +106,25 @@ struct ScanViewerView: View {
             }
             // backing out of the viewer stops the job, see MeshBuilder
             .onDisappear { meshTask?.cancel() }
+            // carries on with the upload once you're signed in
+            .sheet(isPresented: $showSignIn) { SignInView { upload() } }
+            .alert(uploadMessage ?? "", isPresented: Binding(
+                get: { uploadMessage != nil },
+                set: { if !$0 { uploadMessage = nil } }
+            )) {}
+    }
+
+    private func upload() {
+        uploading = true
+        Task {
+            do {
+                try await ScanServer.upload(scan: url)
+                uploadMessage = hasMesh ? "Uploaded scan and mesh" : "Uploaded scan"
+            } catch {
+                uploadMessage = "Upload failed. \(error.localizedDescription)"
+            }
+            uploading = false
+        }
     }
 
     // Show mesh + Remesh once there's a mesh, Make mesh before that

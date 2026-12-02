@@ -42,6 +42,12 @@ enum ScanStore {
         return url
     }
 
+    // where a scan with this name lives, for scans pulled down from the
+    // server so they land in the same folder as ones made on this phone
+    static func url(forName name: String) -> URL {
+        folder.appendingPathComponent("\(name).scan")
+    }
+
     // every saved scan, newest first
     static func list() -> [URL] {
         let urls = (try? FileManager.default.contentsOfDirectory(
