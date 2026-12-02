@@ -12,9 +12,14 @@ import simd
 /// the raw bytes of its points, nothing else. The point count is just the
 /// file size divided by the size of one point.
 enum ScanStore {
+    // only the Mac check (tools/app_check.swift) sets this, so it can work in
+    // a temp folder instead of real scans
+    nonisolated(unsafe) static var folderOverride: URL?
+    private static var folder: URL { folderOverride ?? appFolder }
+
     // a scans folder inside the app's Documents folder. made the first time
     // it's used so a fresh install doesn't crash
-    private static let folder: URL = {
+    private static let appFolder: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("scans", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -81,10 +86,55 @@ enum ScanStore {
 
     static func delete(_ url: URL) throws {
         try FileManager.default.removeItem(at: url)
-        // the recorded frames and mesh files for this scan, if there are any
-        for ext in ["frames", "obj", "stl"] {
+        // the recorded frames, mesh files, title and thumbnail for this scan,
+        // if there are any
+        for ext in ["frames", "obj", "stl", "json", "png"] {
             try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension(ext))
         }
+    }
+
+    // ---- titles ----
+    // the name you type when saving. the file keeps its date name since
+    // sorting, dates and matching with the server all use it, the title just
+    // sits next to it in X.json like {"title": "Desk lamp"}
+
+    static let defaultTitle = "Untitled scan"
+
+    private struct Meta: Codable { var title: String }
+
+    // nil if it was never named (or the name was blank)
+    static func title(of url: URL) -> String? {
+        guard let data = try? Data(contentsOf: sibling(url, "json")),
+              let meta = try? JSONDecoder().decode(Meta.self, from: data),
+              !meta.title.isEmpty else { return nil }
+        return meta.title
+    }
+
+    // blank or nil takes the name away, so it goes back to untitled
+    static func setTitle(_ title: String?, for url: URL) throws {
+        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let file = sibling(url, "json")
+        if trimmed.isEmpty {
+            try? FileManager.default.removeItem(at: file)
+        } else {
+            try JSONEncoder().encode(Meta(title: trimmed)).write(to: file, options: .atomic)
+        }
+    }
+
+    // how many scans and how much space everything in the folder takes,
+    // frames included, for the settings page
+    static func storageSummary() -> (count: Int, bytes: Int64) {
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles])) ?? []
+        let bytes = urls.reduce(Int64(0)) { total, url in
+            total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return (urls.filter { $0.pathExtension == "scan" }.count, bytes)
+    }
+
+    // X.scan -> X.json, X.png etc
+    static func sibling(_ url: URL, _ ext: String) -> URL {
+        url.deletingPathExtension().appendingPathExtension(ext)
     }
 
     // label for the list row. uses the file's modified date so we don't
