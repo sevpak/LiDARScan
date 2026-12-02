@@ -192,6 +192,22 @@ class SiteTests(Base):
         self.assertEqual(self.upload(t, scan=SCAN).status_code, 201)
         self.assertIn("2 points", self.c.get("/").get_data(as_text=True))
 
+    def test_ids_not_reused(self):
+        # removing the newest scan and uploading a different one shouldn't
+        # hand the new one the old id, or an old list would point at it
+        t = self.site_user("a@b.com")
+        old = self.upload(t, scan=SCAN).get_json()["id"]
+        self.c.post(f"/scans/{old}/delete")
+        new = self.upload(t, name="different", scan=SCAN).get_json()["id"]
+        self.assertNotEqual(old, new)
+
+    def test_list_survives_missing_file(self):
+        # a .scan gone from disk shouldn't take the whole page down
+        t = self.site_user("a@b.com")
+        scan_id = self.upload(t, scan=SCAN).get_json()["id"]
+        os.remove(os.path.join(self.dir, "1", f"{scan_id}.scan"))
+        self.assertEqual(self.c.get("/").status_code, 200)
+
     def test_bad_ext(self):
         t = self.site_user("a@b.com")
         scan_id = self.upload(t, scan=SCAN).get_json()["id"]

@@ -32,8 +32,9 @@ CREATE TABLE IF NOT EXISTS tokens (
     token TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL
 );
+-- AUTOINCREMENT so a removed scan's id never gets handed to a new one
 CREATE TABLE IF NOT EXISTS scans (
-    id INTEGER PRIMARY KEY,
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_id INTEGER NOT NULL,
     name TEXT NOT NULL,
     uploaded_at TEXT NOT NULL,
@@ -258,9 +259,12 @@ def create_app(data_dir):
     def library():
         rows = db().execute("SELECT * FROM scans WHERE user_id = ? ORDER BY name DESC",
                             (session["user_id"],)).fetchall()
-        # point count is file size / 16, same as ScanStore.pointCount
-        scans = [dict(r, points=os.path.getsize(scan_path(r["user_id"], r["id"], "scan")) // 16)
-                 for r in rows]
+        # point count is file size / 16, same as ScanStore.pointCount. a file
+        # missing off disk just shows 0 instead of breaking the whole page
+        def points(r):
+            path = scan_path(r["user_id"], r["id"], "scan")
+            return os.path.getsize(path) // 16 if os.path.exists(path) else 0
+        scans = [dict(r, points=points(r)) for r in rows]
         return render_template("list.html", scans=scans)
 
     @app.get("/scans/<int:scan_id>")
