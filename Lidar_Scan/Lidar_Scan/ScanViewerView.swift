@@ -19,6 +19,20 @@ struct ScanViewerView: View {
     // ContentView uses for ARScanView's coordinator
     @State private var coordinator = ScanViewerMTK.Coordinator()
 
+    // meshing. the mesh files sit next to the scan, same name
+    @State private var meshTask: Task<Void, Never>?
+    @State private var step = ""
+    @State private var fraction = 0.0
+    @State private var hasMesh = false
+    @State private var showingMesh = false
+    @State private var failed = false
+    // AppStorage so the switch stays how you left it between scans and
+    // app launches. off by default, see MeshBuilder
+    @AppStorage("useICP") private var useICP = false
+
+    private func sibling(_ ext: String) -> URL { url.deletingPathExtension().appendingPathExtension(ext) }
+    private var hasFrames: Bool { FileManager.default.fileExists(atPath: sibling("frames").path) }
+
     var body: some View {
         ScanViewerMTK(url: url, coordinator: coordinator)
             .ignoresSafeArea()
@@ -26,6 +40,15 @@ struct ScanViewerView: View {
             .navigationTitle(ScanStore.displayDate(for: url))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                // share sheet for the mesh files: AirDrop to the Mac, save to
+                // Files, etc. both at once, OBJ for Blender, STL for SolidWorks
+                if hasMesh && meshTask == nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        ShareLink(items: [sibling("obj"), sibling("stl")]) {
+                            Label("Export mesh", systemImage: "square.and.arrow.up")
+                        }
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         coordinator.resetView()
@@ -34,6 +57,104 @@ struct ScanViewerView: View {
                     }
                 }
             }
+            .overlay(alignment: .bottom) {
+                Group {
+                    if meshTask != nil {
+                        // step name + bar while it works
+                        VStack {
+                            Text(step)
+                            ProgressView(value: fraction)
+                        }
+                        .padding()
+                        .glassEffect()
+                    } else if hasMesh || hasFrames {
+                        VStack {
+                            if hasFrames {
+                                Toggle("Line up frames (ICP)", isOn: $useICP)
+                                    .padding(.horizontal)
+                                    .padding(.vertical, 8)
+                                    .glassEffect()
+                            }
+                            meshButtons
+                        }
+                    }
+                }
+                .padding(40)
+            }
+            .onAppear {
+                hasMesh = FileManager.default.fileExists(atPath: sibling("obj").path)
+            }
+            // backing out of the viewer stops the job, see MeshBuilder
+            .onDisappear { meshTask?.cancel() }
+    }
+
+    // Show mesh + Remesh once there's a mesh, Make mesh before that
+    @ViewBuilder private var meshButtons: some View {
+        if hasMesh {
+            HStack {
+                Button(showingMesh ? "Show points" : "Show mesh") {
+                    showingMesh.toggle()
+                    showSaved()
+                }
+                .buttonStyle(.glass)
+                // run the whole thing again from the frames. the new files
+                // replace the old ones once it's done
+                if hasFrames {
+                    Button("Remesh") { makeMesh() }
+                        .buttonStyle(.glass)
+                }
+            }
+        } else {
+            // older scans from before the frame recorder can't be meshed,
+            // and don't get here since hasFrames is false for them
+            Button(failed ? "Mesh failed, try again" : "Make mesh") { makeMesh() }
+                .buttonStyle(.glass)
+        }
+    }
+
+    private func makeMesh() {
+        failed = false
+        step = "Loading frames"
+        fraction = 0
+        let frames = sibling("frames"), obj = sibling("obj"), stl = sibling("stl")
+        let useICP = useICP
+        // detached so it runs on a background thread instead of the main
+        // one, otherwise the screen freezes for the whole thing
+        meshTask = Task.detached(priority: .userInitiated) {
+            do {
+                let mesh = try MeshBuilder.build(from: frames, useICP: useICP) { name, f in
+                    // progress comes in from the background, the screen
+                    // can only be updated from the main thread
+                    Task { @MainActor in
+                        step = name
+                        fraction = f
+                    }
+                }
+                try MeshFile.writeOBJ(mesh, to: obj)
+                try MeshFile.writeSTL(mesh, to: stl)
+                await MainActor.run {
+                    meshTask = nil
+                    hasMesh = true
+                    showingMesh = true
+                    coordinator.show(mesh)
+                }
+            } catch {
+                if !(error is CancellationError) { print("mesh failed: \(error)") }
+                await MainActor.run {
+                    meshTask = nil
+                    failed = !(error is CancellationError)
+                }
+            }
+        }
+    }
+
+    // swap the viewer between the scan's points and the mesh
+    private func showSaved() {
+        if showingMesh, let mesh = try? MeshFile.readOBJ(sibling("obj")) {
+            coordinator.show(mesh)
+        } else if let points = try? ScanStore.load(url) {
+            coordinator.show(points)
+        }
     }
 }
 
@@ -82,10 +203,24 @@ private struct ScanViewerMTK: UIViewRepresentable {
         var camera: OrbitCamera?
         var renderer: Renderer?
 
+        func show(_ points: [simd_float3]) {
+            guard let camera, let renderer else { return }
+            renderer.mesh = nil
+            renderer.points = points
+            camera.frame(points: points)
+        }
+
+        func show(_ mesh: Mesh) {
+            guard let camera, let renderer else { return }
+            renderer.points = []
+            renderer.mesh = mesh
+            camera.frame(points: mesh.vertices)
+        }
+
         // back to how the scan looked when it opened
         func resetView() {
             guard let camera, let renderer else { return }
-            camera.frame(points: renderer.points)
+            camera.frame(points: renderer.mesh?.vertices ?? renderer.points)
         }
 
         @objc func handlePan(_ g: UIPanGestureRecognizer) {

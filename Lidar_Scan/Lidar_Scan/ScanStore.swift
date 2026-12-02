@@ -75,8 +75,10 @@ enum ScanStore {
 
     static func delete(_ url: URL) throws {
         try FileManager.default.removeItem(at: url)
-        // the recorded frames for this scan, if there are any
-        try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("frames"))
+        // the recorded frames and mesh files for this scan, if there are any
+        for ext in ["frames", "obj", "stl"] {
+            try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension(ext))
+        }
     }
 
     // label for the list row. uses the file's modified date so we don't

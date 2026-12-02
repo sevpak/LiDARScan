@@ -23,6 +23,7 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let commandQueue: MTLCommandQueue
     private let cameraPipeline: MTLRenderPipelineState
     private let pointPipeline: MTLRenderPipelineState
+    private let meshPipeline: MTLRenderPipelineState
     // makes closer dots hide the ones behind them instead of whichever got
     // drawn last winning
     private let depthState: MTLDepthStencilState
@@ -34,8 +35,27 @@ final class Renderer: NSObject, MTKViewDelegate {
     // world space points to draw as dots, empty until someone hands us some
     var points: [simd_float3] = []
 
+    // a mesh to draw as solid triangles, viewer only. copied to the GPU once
+    // when it's set instead of every frame like the points, since it's big
+    var mesh: Mesh? {
+        didSet {
+            guard let mesh, !mesh.triangles.isEmpty else { meshBuffers = nil; return }
+            let vertices = device.makeBuffer(bytes: mesh.vertices, length: mesh.vertices.count * MemoryLayout<simd_float3>.stride)!
+            // SIMD3<UInt32> is padded out to 4 numbers (16 bytes) but the GPU
+            // reads corner numbers 3 at a time with no gaps, so copy them into
+            // a plain list first. found this out from a bug: the padding got
+            // read as corner 0 and made a big fan of spikes
+            let flat = mesh.triangles.flatMap { [$0.x, $0.y, $0.z] }
+            let indices = device.makeBuffer(bytes: flat, length: flat.count * MemoryLayout<UInt32>.stride)!
+            meshBuffers = (vertices, indices, flat.count)
+        }
+    }
+    private var meshBuffers: (vertices: MTLBuffer, indices: MTLBuffer, count: Int)?
+    private let device: MTLDevice
+
     init(view: MTKView, mode: Mode) {
         let device = view.device!
+        self.device = device
         self.mode = mode
         commandQueue = device.makeCommandQueue()!
 
@@ -62,6 +82,11 @@ final class Renderer: NSObject, MTKViewDelegate {
         descriptor.vertexFunction = library.makeFunction(name: "pointVertex")
         descriptor.fragmentFunction = library.makeFunction(name: "pointFragment")
         pointPipeline = try! device.makeRenderPipelineState(descriptor: descriptor)
+
+        // and for the mesh's triangles
+        descriptor.vertexFunction = library.makeFunction(name: "meshVertex")
+        descriptor.fragmentFunction = library.makeFunction(name: "meshFragment")
+        meshPipeline = try! device.makeRenderPipelineState(descriptor: descriptor)
 
         // keep a dot only if it's closer than whatever is already at that
         // pixel, and remember its depth for the next dot
@@ -136,6 +161,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             let size = view.drawableSize
             let aspect = Float(size.width / max(size.height, 1))
             viewProjection = camera.viewProjection(aspect: aspect)
+        }
+
+        if let meshBuffers {
+            encoder.setRenderPipelineState(meshPipeline)
+            encoder.setDepthStencilState(depthState)
+            // scans are open surfaces, not closed objects, so the back
+            // side of a wall can face you. draw both sides
+            encoder.setCullMode(.none)
+            encoder.setVertexBuffer(meshBuffers.vertices, offset: 0, index: 0)
+            encoder.setVertexBytes(&viewProjection, length: MemoryLayout<simd_float4x4>.size, index: 1)
+            encoder.drawIndexedPrimitives(type: .triangle, indexCount: meshBuffers.count,
+                                          indexType: .uint32, indexBuffer: meshBuffers.indices, indexBufferOffset: 0)
         }
 
         // dots on top. this copies every point to the GPU every frame, fine
