@@ -110,6 +110,18 @@ struct AppCheck {
         func remote(mesh: Bool) -> RemoteScan {
             RemoteScan(id: 1, name: "n", title: "", has_mesh: mesh, uploaded_at: up)
         }
+        // renamed on the phone after uploading, the site still has the old name
+        let named = RemoteScan(id: 1, name: "n", title: "Desk", has_mesh: false, uploaded_at: up)
+        check(UploadStatus.of(objModified: nil, remote: named, title: "Desk") == .upToDate, "same name is up to date")
+        check(UploadStatus.of(objModified: nil, remote: named, title: "Lamp") == .renamed, "rename after upload")
+        check(UploadStatus.of(objModified: nil, remote: named, title: nil) == .renamed, "title cleared after upload")
+        // the server keeps 100 characters, so the phone has to as well or a
+        // long name would read as renamed forever
+        let dir = tempFolder()
+        let url = try ScanStore.save([])
+        try ScanStore.setTitle(String(repeating: "a", count: 150), for: url)
+        check(ScanStore.title(of: url)?.count == 100, "title capped at 100 like the server")
+        try? FileManager.default.removeItem(at: dir)
         check(UploadStatus.of(objModified: nil, remote: nil) == .notUploaded, "not on the site")
         check(UploadStatus.of(objModified: up, remote: nil) == .notUploaded, "not on the site even with a mesh")
         check(UploadStatus.of(objModified: nil, remote: remote(mesh: false)) == .upToDate, "no mesh anywhere")

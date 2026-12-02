@@ -111,9 +111,10 @@ enum ScanStore {
         return meta.title
     }
 
-    // blank or nil takes the name away, so it goes back to untitled
+    // blank or nil takes the name away, so it goes back to untitled. cut to
+    // 100 characters since that's all the server keeps
     static func setTitle(_ title: String?, for url: URL) throws {
-        let trimmed = title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let trimmed = String((title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").prefix(100))
         let file = sibling(url, "json")
         if trimmed.isEmpty {
             try? FileManager.default.removeItem(at: file)

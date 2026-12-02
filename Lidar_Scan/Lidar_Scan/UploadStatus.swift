@@ -28,16 +28,19 @@ nonisolated enum UploadStatus {
     case notUploaded  // "Upload"
     case upToDate     // "Uploaded", greyed out
     case meshNewer    // "Upload mesh", the phone has a mesh the site doesn't
+    case renamed      // "Update", renamed on the phone since uploading
 
     /// objModified is when the scan's .obj was last written (nil = no mesh),
     /// remote is the server's copy (nil = not on the site). Only the mesh
     /// can go stale, the .scan never changes once it's saved. The server
     /// rounds uploaded_at up to the whole second so a mesh saved right
     /// before an upload doesn't look newer than it.
-    static func of(objModified: Date?, remote: RemoteScan?) -> UploadStatus {
+    /// title is the phone's name for it (nil = untitled), the site keeps
+    /// whatever name was sent with the last upload.
+    static func of(objModified: Date?, remote: RemoteScan?, title: String? = nil) -> UploadStatus {
         guard let remote else { return .notUploaded }
-        guard let objModified else { return .upToDate }
-        if !remote.has_mesh || objModified > remote.uploaded_at { return .meshNewer }
+        if let objModified, !remote.has_mesh || objModified > remote.uploaded_at { return .meshNewer }
+        if (title ?? "") != remote.title { return .renamed }
         return .upToDate
     }
 }

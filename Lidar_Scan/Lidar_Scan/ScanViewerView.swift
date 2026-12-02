@@ -176,11 +176,13 @@ struct ScanViewerView: View {
             ProgressView().frame(maxWidth: .infinity)
         } else {
             let objDate = try? sibling("obj").resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
-            switch UploadStatus.of(objModified: hasMesh ? objDate : nil, remote: remote) {
+            switch UploadStatus.of(objModified: hasMesh ? objDate : nil, remote: remote, title: title) {
             case .upToDate:
                 panelLabel("Uploaded", "checkmark.icloud", tint: .green)
             case .meshNewer:
                 panelButton("Upload mesh", "icloud.and.arrow.up") { tappedUpload() }
+            case .renamed:
+                panelButton("Update", "icloud.and.arrow.up") { tappedUpload() }
             case .notUploaded:
                 panelButton("Upload", "icloud.and.arrow.up") { tappedUpload() }
             }

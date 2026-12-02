@@ -20,8 +20,10 @@ struct ScanLibraryView: View {
     // what's on the site, by scan name, for the "uploaded" tag. nil when
     // signed out or offline, then the tag just doesn't show
     @State private var remote: [String: RemoteScan]?
-    // bumped once missing thumbnails are made so the rows redraw
-    @State private var thumbsMade = 0
+    // bumped to make the rows redraw, after missing thumbnails are made and
+    // when coming back from the viewer (rows read titles and meshes off
+    // disk, so SwiftUI can't tell a rename or remesh happened)
+    @State private var refresh = 0
 
     var body: some View {
         Group {
@@ -43,12 +45,13 @@ struct ScanLibraryView: View {
                         scans.remove(atOffsets: indexSet)
                     }
                 }
-                .id(thumbsMade)
+                .id(refresh)
             }
         }
         .navigationTitle("Scans")
         .onAppear {
             scans = ScanStore.list()
+            refresh += 1
             makeMissingThumbnails()
             Task { remote = await ScanServer.remoteScans() }
         }
@@ -128,7 +131,7 @@ struct ScanLibraryView: View {
         guard !missing.isEmpty else { return }
         Task {
             await Task.detached { missing.forEach(ScanStore.makeThumbnail) }.value
-            thumbsMade += 1
+            refresh += 1
         }
     }
 
