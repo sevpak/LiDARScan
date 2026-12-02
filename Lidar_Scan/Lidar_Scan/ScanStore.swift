@@ -69,7 +69,8 @@ enum ScanStore {
             }
     }
 
-    static func load(_ url: URL) throws -> [simd_float3] {
+    // nonisolated so thumbnails can be made off the main thread
+    nonisolated static func load(_ url: URL) throws -> [simd_float3] {
         let data = try Data(contentsOf: url)
         let count = data.count / MemoryLayout<simd_float3>.stride
         var out = [simd_float3](repeating: .zero, count: count)
@@ -132,8 +133,20 @@ enum ScanStore {
         return (urls.filter { $0.pathExtension == "scan" }.count, bytes)
     }
 
+    // ---- thumbnails ----
+
+    nonisolated static func thumbnailURL(for url: URL) -> URL { sibling(url, "png") }
+
+    // draws X.png from the scan's points. nonisolated so the library can
+    // make them for old scans in the background without freezing the list.
+    // a thumbnail is just nice to have, so any error is ignored
+    nonisolated static func makeThumbnail(for url: URL) {
+        guard let points = try? load(url), let png = Thumbnail.png(for: points) else { return }
+        try? png.write(to: thumbnailURL(for: url), options: .atomic)
+    }
+
     // X.scan -> X.json, X.png etc
-    static func sibling(_ url: URL, _ ext: String) -> URL {
+    nonisolated static func sibling(_ url: URL, _ ext: String) -> URL {
         url.deletingPathExtension().appendingPathExtension(ext)
     }
 
