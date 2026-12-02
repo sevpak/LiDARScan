@@ -55,7 +55,6 @@ One Flask app in `server/`, does both the site and the API the app talks to.
 - Server URL is just a constant with the static IP (my call)
 - Upload button in `ScanViewerView` next to Export mesh. If I'm not signed in it pops up the sign in / sign up sheet first (my call)
 - Sign out in the library's toolbar (my call)
-- Not showing an "already uploaded" mark in the library for now
 
 ## Pulling scans to another phone
 
@@ -72,6 +71,54 @@ Added later. Sign into the same account on a second phone and pull down the scan
 - Pulled scans don't have `.frames` so the phone can't re-mesh them, it can still view and export the points and whatever mesh was already uploaded. Fine for now
 
 Server part can go in right away. App part goes with the upload work since it touches `ScanStore` and `ScanLibraryView`, which wait on `tsdf` getting merged.
+
+## App UI update
+
+App felt plain and didn't tell me much, buttons were mystery icons and stuff was scattered. Mocked it up first and picked a direction for each screen. Same look everywhere: dark glass panels, labels under buttons, cyan for scan stuff, green for "on the site".
+
+**Scanning screen**
+- Info panel at the top: points, recording time, frames recorded, tracking (green dot + "Tracking good" or the hint that shows now), and how far away the middle of the screen is (depth of the center pixel)
+- One dock at the bottom: Library, Record, Save, all labeled. Record turns into a stop square while recording
+- Brush size moves to a slim slider on the right side, + on top - on bottom. It's in screen points so no units
+- Clear (what Reset does now) goes in the dock too, only when not recording, same as now
+
+**Saving + names**
+- Save pops up "Name this scan" with Skip / Save. Skip names it "Untitled scan"
+- The file keeps its date name (`2026-12-01T15-12-00Z.scan`) since sorting, dates and matching with the server all use it. The name lives in `X.json` next to it (my call)
+- Old scans with no `X.json` show as "Untitled scan"
+
+**Thumbnails**
+- Tiny picture of the points (about 96px, few KB) saved as `X.png` when a scan is saved or pulled. Drawn on the CPU, straight on from the front, cyan dots on grey (my call, no Metal for something this small)
+- Scans from before this get one made in the background the first time the library shows them
+- Library just loads the little pngs so it stays quick
+
+**Viewer**
+- Info panel at the top: name (tap to rename, same box as Save), date, points, triangles or "No mesh yet"
+- Bottom panel: Points / Mesh switch, then Remesh (or Make mesh), Upload, Export. Mesh switch and Export greyed out until there's a mesh, no Remesh if there are no frames (pulled scans)
+- While meshing the bottom panel turns into the step name, progress bar and a Cancel button
+- Reset view is a small button in the top right corner
+- ICP switch moves out to Settings
+
+**Upload status**
+- App asks the server instead of remembering on the phone, since removing a scan on the site should flip it back to not uploaded (that's the demo)
+- `GET /api/scans` also gives back `uploaded_at` and the name
+- Upload button shows: Upload (not on the site), Uploaded greyed out with a green check (on the site, up to date), Upload mesh (the phone's mesh is newer than the site's, or the site has no mesh). Newer = the `.obj`'s modified date is after `uploaded_at` (my call, the `.scan` never changes once saved)
+- Upload sends the name too. Renaming then uploading again updates it on the site
+- Signed out or no internet: just shows Upload like now, no errors
+
+**Library**
+- Top bar: back, Scans, Download from account, person icon for Account & Settings. Sign out moves off this screen
+- Rows: thumbnail, name (grey if untitled), date + points under it, then small "mesh" and green "uploaded" tags
+- Checks the server once when it opens for the uploaded tags
+
+**Account & Settings**
+- Account: signed in as (email), the site address (opens in Safari), Sign out. Signed out it's the sign in / sign up form instead
+- Email gets saved on the phone at sign in next to the token (my call, no extra server call)
+- Meshing: the ICP switch with a line saying what it does
+- Storage: how many scans and how much space they take
+
+**Site**
+- Shows the name with the date under it instead of just the date
 
 ## GCP setup
 
