@@ -53,6 +53,13 @@ struct ARScanView: UIViewRepresentable {
 
     // runs every pixel of the depth map through the same pipeline the
     // center pixel used to go through, and keeps the world space points
+    /// Numbers for the info panel on the scanning screen.
+    struct ScanStats {
+        var points = 0
+        var frames = 0
+        var distance: Float?  // meters to whatever's in the middle of the screen
+    }
+
     class Coordinator: NSObject, ARSessionDelegate {
         // ARView used to own the session, now nothing does unless we do
         let session = ARSession()
@@ -74,6 +81,11 @@ struct ARScanView: UIViewRepresentable {
         // ContentView sets this to show a hint on screen when tracking isn't
         // good enough to scan. gets nil when it's back to normal
         var onTrackingHint: ((String?) -> Void)?
+
+        // ContentView sets this to fill in the info panel. SwiftUI can't see
+        // inside the coordinator, so it gets pushed a few times a second
+        var onStats: ((ScanStats) -> Void)?
+        private var lastStats = Date.distantPast
 
         // saves keyframes to disk so the scan can be rebuilt after.
         // ContentView tells it where to save when the save button fires
@@ -100,6 +112,20 @@ struct ARScanView: UIViewRepresentable {
         private let minDistance: Float = 0.15
         private let maxDistance: Float = 0.8
 
+        // depth of the middle pixel of the depth map, in meters. the middle
+        // of the depth image lands in the middle of the screen (the screen
+        // just crops the edges evenly), so this is how far away the centre
+        // of the brush circle is
+        private func centerDepth(_ frame: ARFrame) -> Float? {
+            guard let depthMap = frame.sceneDepth?.depthMap else { return nil }
+            CVPixelBufferLockBaseAddress(depthMap, .readOnly)
+            defer { CVPixelBufferUnlockBaseAddress(depthMap, .readOnly) }
+            guard let base = CVPixelBufferGetBaseAddress(depthMap) else { return nil }
+            let row = base + CVPixelBufferGetHeight(depthMap) / 2 * CVPixelBufferGetBytesPerRow(depthMap)
+            let depth = row.assumingMemoryBound(to: Float32.self)[CVPixelBufferGetWidth(depthMap) / 2]
+            return depth > 0 ? depth : nil
+        }
+
         // wipe the scan so far and start fresh without restarting the app.
         // clearing filledVoxels matters too, otherwise every cube we already
         // saw would still count as filled and nothing new would get added
@@ -124,6 +150,14 @@ struct ARScanView: UIViewRepresentable {
         }
 
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
+            // info panel, 4 times a second is plenty for numbers. runs while
+            // stopped too so the distance shows before you hit record
+            if let onStats, Date().timeIntervalSince(lastStats) > 0.25 {
+                lastStats = Date()
+                onStats(ScanStats(points: points.count, frames: recorder.keptCount,
+                                  distance: centerDepth(frame)))
+            }
+
             // stopped just means skip adding points. the session keeps
             // running so tracking stays locked and the dots stay put
             guard isRecording else { return }

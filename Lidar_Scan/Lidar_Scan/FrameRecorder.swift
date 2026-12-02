@@ -25,6 +25,9 @@ final class FrameRecorder {
 
     private var lastPose: simd_float4x4?
 
+    // how many frames got kept this scan, for the info panel
+    private(set) var keptCount = 0
+
     // writing happens on here so the screen doesn't stutter. one at a time
     // in order, so chunks land in the file in the order they came in
     private let queue = DispatchQueue(label: "FrameRecorder")
@@ -45,6 +48,7 @@ final class FrameRecorder {
         guard let sceneDepth = frame.sceneDepth,
               let confidenceMap = sceneDepth.confidenceMap else { return }
         lastPose = pose
+        keptCount += 1
 
         // copy everything out now. ARKit reuses its buffers and holding on
         // to frames makes it stall, so the background queue only gets bytes
@@ -94,6 +98,7 @@ final class FrameRecorder {
 
     func reset() {
         lastPose = nil
+        keptCount = 0
         queue.async {
             try? self.handle?.close()
             self.handle = nil
