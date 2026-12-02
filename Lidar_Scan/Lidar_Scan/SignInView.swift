@@ -14,33 +14,15 @@ struct SignInView: View {
     var onDone: () -> Void
 
     @Environment(\.dismiss) private var dismiss
-    @State private var email = ""
-    @State private var password = ""
-    @State private var error: String?
     @State private var working = false
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    TextField("Email", text: $email)
-                        .textContentType(.username)
-                        .keyboardType(.emailAddress)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    SecureField("Password", text: $password)
-                        .textContentType(.password)
-                } footer: {
-                    Text("Same account as the site, \(ScanServer.baseURL.absoluteString)")
+                SignInForm(working: $working) {
+                    dismiss()
+                    onDone()
                 }
-                if let error {
-                    Text(error).foregroundStyle(.red)
-                }
-                Section {
-                    Button("Sign in") { go(ScanServer.signIn) }
-                    Button("Sign up") { go(ScanServer.signUp) }
-                }
-                .disabled(email.isEmpty || password.isEmpty || working)
             }
             .navigationTitle("Account")
             .navigationBarTitleDisplayMode(.inline)
@@ -54,6 +36,39 @@ struct SignInView: View {
             }
         }
     }
+}
+
+/// The email/password fields and the two buttons, as Form sections. Used by
+/// the sheet above and by the account page when you're signed out.
+struct SignInForm: View {
+    @Binding var working: Bool
+    var onDone: () -> Void
+
+    @State private var email = ""
+    @State private var password = ""
+    @State private var error: String?
+
+    var body: some View {
+        Section {
+            TextField("Email", text: $email)
+                .textContentType(.username)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            SecureField("Password", text: $password)
+                .textContentType(.password)
+        } footer: {
+            Text("Same account as the site, \(ScanServer.baseURL.absoluteString)")
+        }
+        if let error {
+            Text(error).foregroundStyle(.red)
+        }
+        Section {
+            Button("Sign in") { go(ScanServer.signIn) }
+            Button("Sign up") { go(ScanServer.signUp) }
+        }
+        .disabled(email.isEmpty || password.isEmpty || working)
+    }
 
     // sign in and sign up work the same from here, just a different call
     private func go(_ action: @escaping (String, String) async throws -> Void) {
@@ -62,7 +77,6 @@ struct SignInView: View {
         Task {
             do {
                 try await action(email, password)
-                dismiss()
                 onDone()
             } catch {
                 self.error = error.localizedDescription
