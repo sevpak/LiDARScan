@@ -19,12 +19,17 @@ nonisolated struct RecordedFrame {
 }
 
 // reading .frames files and turning depth pixels into points. same filters
-// as the live scan and tools/rebuild_scan.py. no ARKit in here on purpose so
+// as tools/rebuild_scan.py, and the live scan except the live scan still
+// only keeps high confidence. no ARKit in here on purpose so
 // this file also builds on the Mac (tools/mesh_check.sh)
 nonisolated enum Frames {
     static let minDistance: Float = 0.15
     static let maxDistance: Float = 0.8
-    static let high: UInt8 = 2  // ARConfidenceLevel.high
+    // keep medium and high (ARConfidenceLevel 1 and 2). was high only since
+    // 11/5, but thin parts like the chair's spokes only ever come back
+    // medium, so high only erased them. the extra loose bits medium brings
+    // get dropped by droppingSmallPieces
+    static let minConfidence: UInt8 = 1
     // skip this many pixels around the edge, they made haze past corners
     static let border = 12
 
@@ -70,7 +75,7 @@ nonisolated enum Frames {
         if x < border || x >= f.width - border || y < border || y >= f.height - border { return nil }
         let i = y * f.width + x
         let d = f.depth[i]
-        guard f.confidence[i] == high, d >= minDistance, d <= maxDistance else { return nil }
+        guard f.confidence[i] >= minConfidence, d >= minDistance, d <= maxDistance else { return nil }
         return d
     }
 

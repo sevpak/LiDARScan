@@ -14,7 +14,7 @@ makes out.obj, out.stl, out.scan. units are meters.
 import sys
 import numpy as np
 import open3d as o3d
-from rebuild_scan import load_frames, line_up, save_scan, MIN_DISTANCE, MAX_DISTANCE, HIGH, BORDER
+from rebuild_scan import load_frames, line_up, save_scan, MIN_DISTANCE, MAX_DISTANCE, HIGH, MIN_CONF, BORDER
 
 # guesses to tune. smaller cubes = sharper edges but slower and noisier.
 # TRUNC is how far in front of / behind the surface a frame gets a vote,
@@ -31,7 +31,7 @@ def clean_depth(depth, conf):
     # same filters as camera_points in rebuild_scan.py. 0 means "no reading"
     # to Open3D so those pixels get skipped
     d = depth.copy()
-    d[(conf != HIGH) | (d < MIN_DISTANCE) | (d > MAX_DISTANCE)] = 0
+    d[(conf < MIN_CONF) | (d < MIN_DISTANCE) | (d > MAX_DISTANCE)] = 0
     d[:BORDER], d[-BORDER:], d[:, :BORDER], d[:, -BORDER:] = 0, 0, 0, 0
     return d
 

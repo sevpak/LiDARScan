@@ -18,6 +18,9 @@ from scipy.spatial.transform import Rotation
 # same filters as the live scan in ARScanView.swift
 MIN_DISTANCE, MAX_DISTANCE = 0.15, 0.8
 HIGH = 2  # ARConfidenceLevel.high
+# keep medium too. was high only since 11/5, but thin parts (the chair spokes)
+# only ever come back medium, so high only erased them
+MIN_CONF = 1
 VOXEL = 0.005  # 5mm, same grid size as the live dedupe
 # skip this many pixels around the edge of the depth map. readings out there
 # are the least accurate and made a haze seeping past corners. the live scan
@@ -67,7 +70,7 @@ def camera_points(depth, conf, K, stride=1):
     # then flip y and z from image style to ARKit's camera space
     h, w = depth.shape
     d = depth[::stride, ::stride]
-    keep = (conf[::stride, ::stride] == HIGH) & (d >= MIN_DISTANCE) & (d <= MAX_DISTANCE)
+    keep = (conf[::stride, ::stride] >= MIN_CONF) & (d >= MIN_DISTANCE) & (d <= MAX_DISTANCE)
     rows, cols = np.mgrid[0:h:stride, 0:w:stride]
     keep &= (cols >= BORDER) & (cols < w - BORDER) & (rows >= BORDER) & (rows < h - BORDER)
     ys, xs = np.nonzero(keep)
