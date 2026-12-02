@@ -44,6 +44,24 @@ def load_frames(path):
     return poses.astype(np.float64), K.astype(np.float64), depth, conf
 
 
+def load_colors(path):
+    """The color image for each keyframe from a .color file, as height x
+    width x 3 arrays (RGB, 0-255). Layout is in FrameRecorder.swift: per
+    keyframe a 4 byte length, then that many bytes of JPEG."""
+    import io
+    from PIL import Image
+    raw = open(path, "rb").read()
+    images, at = [], 0
+    while at + 4 <= len(raw):
+        n = int(np.frombuffer(raw[at:at + 4], "<u4")[0])
+        # last one got cut off if the app died mid write, leave it off
+        if at + 4 + n > len(raw):
+            break
+        images.append(np.asarray(Image.open(io.BytesIO(raw[at + 4:at + 4 + n])).convert("RGB")))
+        at += 4 + n
+    return images
+
+
 def camera_points(depth, conf, K, stride=1):
     # same unprojection as ARScanView: middle of the pixel, times depth,
     # then flip y and z from image style to ARKit's camera space
@@ -188,6 +206,23 @@ def test():
     off[1, 3] = 0.01  # 1cm off the wall (the wall is the y = 0 plane)
     T = icp(src, off, wtree, wall, normals(wall, wtree), rounds=50)
     assert abs(T[1, 3]) < 1e-3 and np.abs(T[[0, 2], 3]).max() < 2e-3, T
+
+    # fake .color file: 2 small JPEGs then a 3rd that got cut off mid write.
+    # should get the 2 whole ones back
+    import io, os, tempfile
+    from PIL import Image
+    raw = b""
+    for size in [(8, 6), (16, 12), (8, 6)]:
+        buf = io.BytesIO()
+        Image.new("RGB", size, (200, 50, 10)).save(buf, "JPEG")
+        jpeg = buf.getvalue()
+        raw += np.uint32(len(jpeg)).tobytes() + jpeg
+    path = os.path.join(tempfile.mkdtemp(), "t.color")
+    with open(path, "wb") as f:
+        f.write(raw[:-10])
+    colors = load_colors(path)
+    assert [c.shape for c in colors] == [(6, 8, 3), (12, 16, 3)], [c.shape for c in colors]
+    assert abs(int(colors[0][3, 4, 0]) - 200) < 10
     print("ok")
 
 
