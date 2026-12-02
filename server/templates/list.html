@@ -6,7 +6,10 @@
   {% for s in scans %}
   <li>
     <a class="card row" href="{{ url_for('scan_page', scan_id=s.id) }}">
-      <span>{{ s.name | scan_date }}</span>
+      <span class="name">
+        {% if s.title %}{{ s.title }}{% else %}<span class="muted">Untitled scan</span>{% endif %}
+        <small class="muted">{{ s.name | scan_date }}</small>
+      </span>
       <span class="muted">{{ "{:,}".format(s.points) }} points</span>
       {% if s.has_mesh %}<span class="pill">mesh</span>{% endif %}
     </a>

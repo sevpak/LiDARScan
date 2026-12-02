@@ -1,8 +1,9 @@
 {% extends "base.html" %}
-{% block title %}{{ scan.name | scan_date }}{% endblock %}
+{% block title %}{{ scan.title or 'Untitled scan' }}{% endblock %}
 {% block body %}
 <p><a href="{{ url_for('library') }}">&larr; Scans</a></p>
-<h1>{{ scan.name | scan_date }}</h1>
+<h1>{{ scan.title or 'Untitled scan' }}</h1>
+<p class="muted date">{{ scan.name | scan_date }}</p>
 <div id="viewer"
      data-scan-url="{{ url_for('scan_file', scan_id=scan.id, ext='scan') }}"
      data-obj-url="{{ url_for('scan_file', scan_id=scan.id, ext='obj') if scan.has_mesh else '' }}"></div>

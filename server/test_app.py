@@ -7,9 +7,11 @@ actually be running, every test gets its own empty data folder.
 
 import io
 import os
+import re
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timezone
 
 from app import create_app
 
@@ -35,8 +37,10 @@ class Base(unittest.TestCase):
         r = self.c.post("/api/signup", json={"email": email, "password": password})
         return r.get_json()["token"]
 
-    def upload(self, token, name=NAME, **files):
+    def upload(self, token, name=NAME, title=None, **files):
         data = {"name": name}
+        if title is not None:
+            data["title"] = title
         for key, body in files.items():
             data[key] = (io.BytesIO(body), f"x.{key}")
         return self.c.post("/api/scans", data=data, headers={"Authorization": f"Bearer {token}"})
@@ -97,6 +101,64 @@ class ApiTests(Base):
 class PullTests(Base):
     def auth(self, token):
         return {"Authorization": f"Bearer {token}"}
+
+    def listed(self, token):
+        return self.c.get("/api/scans", headers=self.auth(token)).get_json()
+
+    def test_list_has_title_and_time(self):
+        t = self.signup()
+        before = datetime.now(timezone.utc).replace(microsecond=0)
+        self.upload(t, title="Desk lamp", scan=SCAN)
+        item = self.listed(t)[0]
+        self.assertEqual(item["title"], "Desk lamp")
+        self.assertRegex(item["uploaded_at"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        when = datetime.strptime(item["uploaded_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        self.assertGreaterEqual(when, before)
+
+    def test_uploaded_at_rounds_up(self):
+        # the phone compares this with the mesh file's date, so it can't come
+        # out earlier than the real upload time
+        t = self.signup()
+        self.upload(t, scan=SCAN)
+        exact = self.rows("SELECT uploaded_at FROM scans")[0][0]
+        exact = datetime.fromisoformat(exact)
+        listed = datetime.strptime(self.listed(t)[0]["uploaded_at"], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+        self.assertGreaterEqual(listed, exact)
+
+    def test_title_updates_on_reupload(self):
+        t = self.signup()
+        self.upload(t, title="a", scan=SCAN)
+        self.upload(t, title="b", scan=SCAN)
+        items = self.listed(t)
+        self.assertEqual([i["title"] for i in items], ["b"])
+
+    def test_title_weird_chars(self):
+        t = self.signup()
+        weird = '../"\U0001F642 x'
+        scan_id = self.upload(t, title=weird, scan=SCAN).get_json()["id"]
+        self.assertEqual(self.listed(t)[0]["title"], weird)
+        self.assertEqual(os.listdir(os.path.join(self.dir, "1")), [f"{scan_id}.scan"])
+
+    def test_untitled_is_empty(self):
+        t = self.signup()
+        self.upload(t, scan=SCAN)
+        self.assertEqual(self.listed(t)[0]["title"], "")
+
+    def test_migrates_old_db(self):
+        # the live server has a scans table from before titles existed
+        d = tempfile.mkdtemp()
+        con = sqlite3.connect(os.path.join(d, "scans.db"))
+        con.executescript("""
+            CREATE TABLE scans (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL,
+                name TEXT NOT NULL, uploaded_at TEXT NOT NULL, has_mesh INTEGER NOT NULL, UNIQUE(user_id, name));
+            INSERT INTO scans (user_id, name, uploaded_at, has_mesh) VALUES (1, 'old', '2026-12-01T00:00:00+00:00', 0);
+        """)
+        con.commit()
+        con.close()
+        create_app(d)
+        con = sqlite3.connect(os.path.join(d, "scans.db"))
+        self.assertEqual(con.execute("SELECT name, title FROM scans").fetchall(), [("old", "")])
+        con.close()
 
     def test_list_mine(self):
         ta, tb = self.signup("a@b.com"), self.signup("b@b.com")
@@ -207,6 +269,15 @@ class SiteTests(Base):
         scan_id = self.upload(t, scan=SCAN).get_json()["id"]
         os.remove(os.path.join(self.dir, "1", f"{scan_id}.scan"))
         self.assertEqual(self.c.get("/").status_code, 200)
+
+    def test_site_shows_title(self):
+        t = self.site_user("a@b.com")
+        self.upload(t, title="Desk lamp", scan=SCAN)
+        self.upload(t, name="2026-11-30T08-00-00Z", scan=SCAN)
+        page = self.c.get("/").get_data(as_text=True)
+        self.assertIn("Desk lamp", page)
+        self.assertIn("Dec 1, 2026", page)
+        self.assertIn("Untitled scan", page)
 
     def test_bad_ext(self):
         t = self.site_user("a@b.com")

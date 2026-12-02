@@ -13,7 +13,7 @@ sit on disk at <data>/<user id>/<scan id>.scan|obj|stl
 import os
 import secrets
 import sqlite3
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from functools import wraps
 
 from flask import (Flask, abort, g, jsonify, redirect, render_template, request,
@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS scans (
     name TEXT NOT NULL,
     uploaded_at TEXT NOT NULL,
     has_mesh INTEGER NOT NULL,
+    title TEXT NOT NULL DEFAULT '',
     UNIQUE(user_id, name)
 );
 """
@@ -53,6 +54,11 @@ def create_app(data_dir):
     db_path = os.path.join(data_dir, "scans.db")
     with sqlite3.connect(db_path) as con:
         con.executescript(SCHEMA)
+        # databases made before scans had titles get the column added, the
+        # rows already there just end up untitled
+        columns = [row[1] for row in con.execute("PRAGMA table_info(scans)")]
+        if "title" not in columns:
+            con.execute("ALTER TABLE scans ADD COLUMN title TEXT NOT NULL DEFAULT ''")
 
     # one connection per request, closed when the request ends
     def db():
@@ -151,10 +157,23 @@ def create_app(data_dir):
                 request.files[ext].save(scan_path(user_id, scan_id, ext))
 
         has_mesh = os.path.exists(scan_path(user_id, scan_id, "obj"))
-        db().execute("UPDATE scans SET uploaded_at = ?, has_mesh = ? WHERE id = ?",
-                     (datetime.now(timezone.utc).isoformat(), int(has_mesh), scan_id))
+        # the name you typed on the phone. just text in the database, never
+        # part of a path. empty means untitled
+        title = request.form.get("title", "").strip()[:100]
+        db().execute("UPDATE scans SET uploaded_at = ?, has_mesh = ?, title = ? WHERE id = ?",
+                     (datetime.now(timezone.utc).isoformat(), int(has_mesh), title, scan_id))
         db().commit()
         return jsonify(id=scan_id), 201
+
+    # upload time as 2026-12-01T15:12:01Z for the phone. rounded up to the
+    # next whole second, never down, since the phone checks if its mesh file
+    # is newer than this and rounding down could make a mesh saved right
+    # before the upload look newer than it
+    def whole_second(stamp):
+        t = datetime.fromisoformat(stamp)
+        if t.microsecond:
+            t = t.replace(microsecond=0) + timedelta(seconds=1)
+        return t.strftime("%Y-%m-%dT%H:%M:%SZ")
 
     # for pulling scans down to another phone. the list, then each file
     @app.get("/api/scans")
@@ -162,9 +181,11 @@ def create_app(data_dir):
         user_id = token_user()
         if user_id is None:
             return jsonify(error="not signed in"), 401
-        rows = db().execute("SELECT id, name, has_mesh FROM scans WHERE user_id = ? ORDER BY name DESC",
+        rows = db().execute("SELECT id, name, title, has_mesh, uploaded_at FROM scans WHERE user_id = ? ORDER BY name DESC",
                             (user_id,)).fetchall()
-        return jsonify([{"id": r["id"], "name": r["name"], "has_mesh": bool(r["has_mesh"])} for r in rows])
+        return jsonify([{"id": r["id"], "name": r["name"], "title": r["title"],
+                         "has_mesh": bool(r["has_mesh"]), "uploaded_at": whole_second(r["uploaded_at"])}
+                        for r in rows])
 
     @app.get("/api/scans/<int:scan_id>/file.<ext>")
     def api_file(scan_id, ext):
