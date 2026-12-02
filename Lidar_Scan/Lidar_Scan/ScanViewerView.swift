@@ -11,7 +11,8 @@ import simd
 
 /// Shows one saved scan in a grey void. No ARKit session and no camera
 /// feed, since an old scan can't be lined back up with the real world.
-/// Touch gestures move an `OrbitCamera` instead.
+/// Touch gestures move an `OrbitCamera` instead. Info panel on top, and a
+/// panel at the bottom with the Points / Mesh switch and the buttons.
 struct ScanViewerView: View {
     let url: URL
 
@@ -23,52 +24,37 @@ struct ScanViewerView: View {
     @State private var meshTask: Task<Void, Never>?
     @State private var step = ""
     @State private var fraction = 0.0
-    @State private var hasMesh = false
-    @State private var showingMesh = false
     @State private var failed = false
-    // AppStorage so the switch stays how you left it between scans and
-    // app launches. off by default, see MeshBuilder
+    // the mesh once it's loaded or made, nil if there isn't one
+    @State private var mesh: Mesh?
+    @State private var showingMesh = false
+    // set on the settings page now, see AccountView
     @AppStorage("useICP") private var useICP = false
 
-    // uploading to the scan server
+    // name, and the rename box
+    @State private var title: String?
+    @State private var renaming = false
+    @State private var renameText = ""
+
+    // uploading to the scan server. remote is the server's copy of this
+    // scan, nil if it isn't there (or we couldn't ask)
+    @State private var remote: RemoteScan?
     @State private var uploading = false
     @State private var showSignIn = false
     @State private var uploadMessage: String?
 
-    private func sibling(_ ext: String) -> URL { url.deletingPathExtension().appendingPathExtension(ext) }
+    private func sibling(_ ext: String) -> URL { ScanStore.sibling(url, ext) }
     private var hasFrames: Bool { FileManager.default.fileExists(atPath: sibling("frames").path) }
+    private var hasMesh: Bool { mesh != nil }
 
     var body: some View {
         ScanViewerMTK(url: url, coordinator: coordinator)
             .ignoresSafeArea()
             .background(Color.gray)
-            .navigationTitle(ScanStore.displayDate(for: url))
+            // the info panel has the name, so no title up in the bar
+            .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // share sheet for the mesh files: AirDrop to the Mac, save to
-                // Files, etc. both at once, OBJ for Blender, STL for SolidWorks
-                if hasMesh && meshTask == nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        ShareLink(items: [sibling("obj"), sibling("stl")]) {
-                            Label("Export mesh", systemImage: "square.and.arrow.up")
-                        }
-                    }
-                }
-                // sends the scan (and mesh if there is one) to the site. hidden
-                // while meshing so it can't send half finished mesh files
-                if meshTask == nil {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        if uploading {
-                            ProgressView()
-                        } else {
-                            Button {
-                                if ScanServer.isSignedIn { upload() } else { showSignIn = true }
-                            } label: {
-                                Label("Upload", systemImage: "icloud.and.arrow.up")
-                            }
-                        }
-                    }
-                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         coordinator.resetView()
@@ -77,35 +63,24 @@ struct ScanViewerView: View {
                     }
                 }
             }
+            .overlay(alignment: .top) { infoPanel.padding(.horizontal) }
             .overlay(alignment: .bottom) {
                 Group {
-                    if meshTask != nil {
-                        // step name + bar while it works
-                        VStack {
-                            Text(step)
-                            ProgressView(value: fraction)
-                        }
-                        .padding()
-                        .glassEffect()
-                    } else if hasMesh || hasFrames {
-                        VStack {
-                            if hasFrames {
-                                Toggle("Line up frames (ICP)", isOn: $useICP)
-                                    .padding(.horizontal)
-                                    .padding(.vertical, 8)
-                                    .glassEffect()
-                            }
-                            meshButtons
-                        }
-                    }
+                    if meshTask != nil { progressPanel } else { bottomPanel }
                 }
-                .padding(40)
+                .padding(.horizontal)
             }
-            .onAppear {
-                hasMesh = FileManager.default.fileExists(atPath: sibling("obj").path)
-            }
+            .onAppear(perform: load)
             // backing out of the viewer stops the job, see MeshBuilder
             .onDisappear { meshTask?.cancel() }
+            .alert("Rename scan", isPresented: $renaming) {
+                TextField("Name", text: $renameText)
+                Button("Cancel", role: .cancel) {}
+                Button("Rename") {
+                    try? ScanStore.setTitle(renameText, for: url)
+                    title = ScanStore.title(of: url)
+                }
+            }
             // carries on with the upload once you're signed in
             .sheet(isPresented: $showSignIn) { SignInView { upload() } }
             .alert(uploadMessage ?? "", isPresented: Binding(
@@ -114,40 +89,150 @@ struct ScanViewerView: View {
             )) {}
     }
 
+    // ---- top ----
+
+    private var infoPanel: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            // tap the name to rename it
+            Button {
+                renameText = title ?? ""
+                renaming = true
+            } label: {
+                HStack(spacing: 6) {
+                    Text(title ?? ScanStore.defaultTitle)
+                        .font(.headline)
+                        .foregroundStyle(title == nil ? .secondary : .primary)
+                        .lineLimit(1)
+                    Image(systemName: "pencil").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .buttonStyle(.plain)
+            Text(ScanStore.displayDate(for: url))
+            Text("\(ScanStore.pointCount(of: url).formatted()) points · " +
+                 (mesh.map { "\($0.triangles.count.formatted()) triangles" } ?? "No mesh yet"))
+        }
+        .font(.caption)
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.vertical, 10)
+        .padding(.horizontal, 14)
+        .glassEffect(in: .rect(cornerRadius: 18))
+    }
+
+    // ---- bottom ----
+
+    private var bottomPanel: some View {
+        VStack(spacing: 12) {
+            Picker("Show", selection: $showingMesh) {
+                Text("Points").tag(false)
+                Text("Mesh").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .disabled(!hasMesh)
+            .frame(maxWidth: 220)
+            .onChange(of: showingMesh) { showSaved() }
+
+            HStack {
+                // older scans and pulled ones have no frames, so no meshing
+                if hasFrames {
+                    panelButton(failed ? "Try again" : (hasMesh ? "Remesh" : "Make mesh"),
+                                hasMesh ? "arrow.triangle.2.circlepath" : "cube.transparent") { makeMesh() }
+                }
+                uploadButton
+                // share sheet for the mesh files: AirDrop to the Mac, save to
+                // Files, etc. both at once, OBJ for Blender, STL for SolidWorks
+                ShareLink(items: [sibling("obj"), sibling("stl")]) {
+                    panelLabel("Export", "square.and.arrow.up")
+                }
+                .disabled(!hasMesh)
+            }
+        }
+        .padding(.vertical, 12)
+        .padding(.horizontal, 10)
+        .glassEffect(in: .rect(cornerRadius: 26))
+    }
+
+    // step name + bar while it works, and a way out
+    private var progressPanel: some View {
+        VStack(spacing: 10) {
+            HStack {
+                Text(step)
+                Spacer()
+                Text(fraction, format: .percent.precision(.fractionLength(0)))
+                    .foregroundStyle(.secondary)
+            }
+            .font(.footnote)
+            ProgressView(value: fraction).tint(.cyan)
+            Button("Cancel") { meshTask?.cancel() }
+                .font(.footnote)
+        }
+        .padding(16)
+        .glassEffect(in: .rect(cornerRadius: 26))
+    }
+
+    // Upload / Uploaded / Upload mesh, from what the server says
+    @ViewBuilder private var uploadButton: some View {
+        if uploading {
+            ProgressView().frame(maxWidth: .infinity)
+        } else {
+            let objDate = try? sibling("obj").resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+            switch UploadStatus.of(objModified: hasMesh ? objDate : nil, remote: remote, title: title) {
+            case .upToDate:
+                panelLabel("Uploaded", "checkmark.icloud", tint: .green)
+            case .meshNewer:
+                panelButton("Upload mesh", "icloud.and.arrow.up") { tappedUpload() }
+            case .renamed:
+                panelButton("Update", "icloud.and.arrow.up") { tappedUpload() }
+            case .notUploaded:
+                panelButton("Upload", "icloud.and.arrow.up") { tappedUpload() }
+            }
+        }
+    }
+
+    private func panelButton(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { panelLabel(title, icon) }
+    }
+
+    // icon with the word under it, same as the scanning screen's dock
+    private func panelLabel(_ title: String, _ icon: String, tint: Color = .white) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.title3).foregroundStyle(tint)
+            Text(title).font(.caption2)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+    }
+
+    // ---- actions ----
+
+    private func load() {
+        title = ScanStore.title(of: url)
+        // reading a big OBJ can take a sec, so off the main thread
+        let obj = sibling("obj")
+        Task {
+            mesh = await Task.detached { try? MeshFile.readOBJ(obj) }.value
+            await refreshStatus()
+        }
+    }
+
+    private func refreshStatus() async {
+        remote = await ScanServer.remoteScans()?[url.deletingPathExtension().lastPathComponent]
+    }
+
+    private func tappedUpload() {
+        if ScanServer.isSignedIn { upload() } else { showSignIn = true }
+    }
+
     private func upload() {
         uploading = true
         Task {
             do {
                 try await ScanServer.upload(scan: url)
-                uploadMessage = hasMesh ? "Uploaded scan and mesh" : "Uploaded scan"
+                await refreshStatus()
             } catch {
                 uploadMessage = "Upload failed. \(error.localizedDescription)"
             }
             uploading = false
-        }
-    }
-
-    // Show mesh + Remesh once there's a mesh, Make mesh before that
-    @ViewBuilder private var meshButtons: some View {
-        if hasMesh {
-            HStack {
-                Button(showingMesh ? "Show points" : "Show mesh") {
-                    showingMesh.toggle()
-                    showSaved()
-                }
-                .buttonStyle(.glass)
-                // run the whole thing again from the frames. the new files
-                // replace the old ones once it's done
-                if hasFrames {
-                    Button("Remesh") { makeMesh() }
-                        .buttonStyle(.glass)
-                }
-            }
-        } else {
-            // older scans from before the frame recorder can't be meshed,
-            // and don't get here since hasFrames is false for them
-            Button(failed ? "Mesh failed, try again" : "Make mesh") { makeMesh() }
-                .buttonStyle(.glass)
         }
     }
 
@@ -161,7 +246,7 @@ struct ScanViewerView: View {
         // one, otherwise the screen freezes for the whole thing
         meshTask = Task.detached(priority: .userInitiated) {
             do {
-                let mesh = try MeshBuilder.build(from: frames, useICP: useICP) { name, f in
+                let made = try MeshBuilder.build(from: frames, useICP: useICP) { name, f in
                     // progress comes in from the background, the screen
                     // can only be updated from the main thread
                     Task { @MainActor in
@@ -169,13 +254,13 @@ struct ScanViewerView: View {
                         fraction = f
                     }
                 }
-                try MeshFile.writeOBJ(mesh, to: obj)
-                try MeshFile.writeSTL(mesh, to: stl)
+                try MeshFile.writeOBJ(made, to: obj)
+                try MeshFile.writeSTL(made, to: stl)
                 await MainActor.run {
                     meshTask = nil
-                    hasMesh = true
+                    mesh = made
                     showingMesh = true
-                    coordinator.show(mesh)
+                    coordinator.show(made)
                 }
             } catch {
                 if !(error is CancellationError) { print("mesh failed: \(error)") }
@@ -189,7 +274,7 @@ struct ScanViewerView: View {
 
     // swap the viewer between the scan's points and the mesh
     private func showSaved() {
-        if showingMesh, let mesh = try? MeshFile.readOBJ(sibling("obj")) {
+        if showingMesh, let mesh {
             coordinator.show(mesh)
         } else if let points = try? ScanStore.load(url) {
             coordinator.show(points)

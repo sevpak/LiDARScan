@@ -1,0 +1,65 @@
+//
+//  AccountView.swift
+//  Lidar_Scan
+//
+//  Created by Sean Evpak on 12/1/26.
+//
+
+import SwiftUI
+
+/// Account & settings page, from the person button in the library. Shows
+/// which account you're signed in with (or the sign in form), the ICP
+/// meshing setting, and how much space scans take on the phone.
+struct AccountView: View {
+    @State private var email = ScanServer.email
+    @State private var signedIn = ScanServer.isSignedIn
+    @State private var working = false
+    @AppStorage("useICP") private var useICP = false
+
+    private let storage = ScanStore.storageSummary()
+
+    var body: some View {
+        Form {
+            if signedIn {
+                Section("Account") {
+                    LabeledContent("Signed in as", value: email ?? "unknown")
+                    Link("Site", destination: ScanServer.baseURL)
+                    Button("Sign out", role: .destructive) {
+                        Task {
+                            await ScanServer.signOut()
+                            refresh()
+                        }
+                    }
+                }
+            } else {
+                SignInForm(working: $working) { refresh() }
+            }
+
+            Section {
+                Toggle("Line up frames (ICP)", isOn: $useICP)
+            } header: {
+                Text("Meshing")
+            } footer: {
+                Text("Slower. Fixes drift on longer scans, can drop frames it can't match.")
+            }
+
+            Section("Storage") {
+                LabeledContent("Scans on this phone",
+                               value: "\(storage.count) · \(ByteCountFormatter.string(fromByteCount: storage.bytes, countStyle: .file))")
+            }
+        }
+        .navigationTitle("Account & Settings")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func refresh() {
+        email = ScanServer.email
+        signedIn = ScanServer.isSignedIn
+    }
+}
+
+#Preview {
+    NavigationStack {
+        AccountView()
+    }
+}

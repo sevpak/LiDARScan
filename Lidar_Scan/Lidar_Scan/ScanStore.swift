@@ -12,9 +12,14 @@ import simd
 /// the raw bytes of its points, nothing else. The point count is just the
 /// file size divided by the size of one point.
 enum ScanStore {
+    // only the Mac check (tools/app_check.swift) sets this, so it can work in
+    // a temp folder instead of real scans
+    nonisolated(unsafe) static var folderOverride: URL?
+    private static var folder: URL { folderOverride ?? appFolder }
+
     // a scans folder inside the app's Documents folder. made the first time
     // it's used so a fresh install doesn't crash
-    private static let folder: URL = {
+    private static let appFolder: URL = {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         let dir = docs.appendingPathComponent("scans", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -64,7 +69,8 @@ enum ScanStore {
             }
     }
 
-    static func load(_ url: URL) throws -> [simd_float3] {
+    // nonisolated so thumbnails can be made off the main thread
+    nonisolated static func load(_ url: URL) throws -> [simd_float3] {
         let data = try Data(contentsOf: url)
         let count = data.count / MemoryLayout<simd_float3>.stride
         var out = [simd_float3](repeating: .zero, count: count)
@@ -81,10 +87,68 @@ enum ScanStore {
 
     static func delete(_ url: URL) throws {
         try FileManager.default.removeItem(at: url)
-        // the recorded frames and mesh files for this scan, if there are any
-        for ext in ["frames", "obj", "stl"] {
+        // the recorded frames, mesh files, title and thumbnail for this scan,
+        // if there are any
+        for ext in ["frames", "obj", "stl", "json", "png"] {
             try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension(ext))
         }
+    }
+
+    // ---- titles ----
+    // the name you type when saving. the file keeps its date name since
+    // sorting, dates and matching with the server all use it, the title just
+    // sits next to it in X.json like {"title": "Desk lamp"}
+
+    static let defaultTitle = "Untitled scan"
+
+    private struct Meta: Codable { var title: String }
+
+    // nil if it was never named (or the name was blank)
+    static func title(of url: URL) -> String? {
+        guard let data = try? Data(contentsOf: sibling(url, "json")),
+              let meta = try? JSONDecoder().decode(Meta.self, from: data),
+              !meta.title.isEmpty else { return nil }
+        return meta.title
+    }
+
+    // blank or nil takes the name away, so it goes back to untitled. cut to
+    // 100 characters since that's all the server keeps
+    static func setTitle(_ title: String?, for url: URL) throws {
+        let trimmed = String((title?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "").prefix(100))
+        let file = sibling(url, "json")
+        if trimmed.isEmpty {
+            try? FileManager.default.removeItem(at: file)
+        } else {
+            try JSONEncoder().encode(Meta(title: trimmed)).write(to: file, options: .atomic)
+        }
+    }
+
+    // how many scans and how much space everything in the folder takes,
+    // frames included, for the settings page
+    static func storageSummary() -> (count: Int, bytes: Int64) {
+        let urls = (try? FileManager.default.contentsOfDirectory(
+            at: folder, includingPropertiesForKeys: [.fileSizeKey], options: [.skipsHiddenFiles])) ?? []
+        let bytes = urls.reduce(Int64(0)) { total, url in
+            total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        }
+        return (urls.filter { $0.pathExtension == "scan" }.count, bytes)
+    }
+
+    // ---- thumbnails ----
+
+    nonisolated static func thumbnailURL(for url: URL) -> URL { sibling(url, "png") }
+
+    // draws X.png from the scan's points. nonisolated so the library can
+    // make them for old scans in the background without freezing the list.
+    // a thumbnail is just nice to have, so any error is ignored
+    nonisolated static func makeThumbnail(for url: URL) {
+        guard let points = try? load(url), let png = Thumbnail.png(for: points) else { return }
+        try? png.write(to: thumbnailURL(for: url), options: .atomic)
+    }
+
+    // X.scan -> X.json, X.png etc
+    nonisolated static func sibling(_ url: URL, _ ext: String) -> URL {
+        url.deletingPathExtension().appendingPathExtension(ext)
     }
 
     // label for the list row. uses the file's modified date so we don't
