@@ -23,6 +23,8 @@ final class Renderer: NSObject, MTKViewDelegate {
     private let commandQueue: MTLCommandQueue
     private let cameraPipeline: MTLRenderPipelineState
     private let pointPipeline: MTLRenderPipelineState
+    // AR mode version that hides dots behind the real surface, see pointVertexAR
+    private let arPointPipeline: MTLRenderPipelineState
     private let meshPipeline: MTLRenderPipelineState
     // makes closer dots hide the ones behind them instead of whichever got
     // drawn last winning
@@ -82,6 +84,8 @@ final class Renderer: NSObject, MTKViewDelegate {
         descriptor.vertexFunction = library.makeFunction(name: "pointVertex")
         descriptor.fragmentFunction = library.makeFunction(name: "pointFragment")
         pointPipeline = try! device.makeRenderPipelineState(descriptor: descriptor)
+        descriptor.vertexFunction = library.makeFunction(name: "pointVertexAR")
+        arPointPipeline = try! device.makeRenderPipelineState(descriptor: descriptor)
 
         // and for the mesh's triangles
         descriptor.vertexFunction = library.makeFunction(name: "meshVertex")
@@ -118,6 +122,9 @@ final class Renderer: NSObject, MTKViewDelegate {
         // dot drawing below is the same either way
         var viewProjection: simd_float4x4
         var liveTextures: (CVMetalTexture, CVMetalTexture)? = nil
+        // this frame's LiDAR depth, for hiding dots on the far side. AR only
+        var liveDepth: CVMetalTexture? = nil
+        var depthCheck: DepthCheck? = nil
 
         switch mode {
         case .ar(let session):
@@ -157,6 +164,18 @@ final class Renderer: NSObject, MTKViewDelegate {
             viewProjection = frame.camera.projectionMatrix(for: orientation, viewportSize: view.bounds.size, zNear: 0.001, zFar: 1000)
                 * frame.camera.viewMatrix(for: orientation)
 
+            if let depthMap = frame.sceneDepth?.depthMap,
+               let texture = makeTexture(from: depthMap, plane: 0, format: .r32Float) {
+                liveDepth = texture
+                let width = CVPixelBufferGetWidth(depthMap), height = CVPixelBufferGetHeight(depthMap)
+                // 2cm is a guess, tune by eye. too small and the near side
+                // flickers from sensor noise, too big and the far side of
+                // thin things still shows
+                depthCheck = DepthCheck(worldToCamera: frame.camera.transform.inverse,
+                                        intrinsics: frame.depthIntrinsics(width: width, height: height),
+                                        margin: 0.02)
+            }
+
         case .viewer(let camera):
             let size = view.drawableSize
             let aspect = Float(size.width / max(size.height, 1))
@@ -182,7 +201,13 @@ final class Renderer: NSObject, MTKViewDelegate {
            let pointBuffer = view.device?.makeBuffer(bytes: points, length: points.count * MemoryLayout<simd_float3>.stride) {
             // the camera pass ran with Metal's default depth state, which
             // doesn't write depth, so the feed never hides any dots
-            encoder.setRenderPipelineState(pointPipeline)
+            if var depthCheck, let liveDepth {
+                encoder.setRenderPipelineState(arPointPipeline)
+                encoder.setVertexBytes(&depthCheck, length: MemoryLayout<DepthCheck>.stride, index: 3)
+                encoder.setVertexTexture(CVMetalTextureGetTexture(liveDepth), index: 0)
+            } else {
+                encoder.setRenderPipelineState(pointPipeline)
+            }
             encoder.setDepthStencilState(depthState)
             encoder.setVertexBuffer(pointBuffer, offset: 0, index: 0)
             encoder.setVertexBytes(&viewProjection, length: MemoryLayout<simd_float4x4>.size, index: 1)
@@ -205,7 +230,7 @@ final class Renderer: NSObject, MTKViewDelegate {
         // to them until the GPU is done reading or they can get recycled
         // out from under it
         if let liveTextures {
-            commandBuffer.addCompletedHandler { _ in _ = liveTextures }
+            commandBuffer.addCompletedHandler { _ in _ = (liveTextures, liveDepth) }
         }
         commandBuffer.present(drawable)
         commandBuffer.commit()
@@ -218,4 +243,13 @@ final class Renderer: NSObject, MTKViewDelegate {
         CVMetalTextureCacheCreateTextureFromImage(nil, textureCache, pixelBuffer, nil, format, width, height, plane, &texture)
         return texture
     }
+}
+
+// matches DepthCheck in Shaders.metal. simd types line up with Metal's in
+// memory (float3x3 is 3 padded columns on both sides), so it can be copied
+// straight over
+struct DepthCheck {
+    var worldToCamera: simd_float4x4
+    var intrinsics: simd_float3x3
+    var margin: Float
 }
