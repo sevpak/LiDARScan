@@ -153,6 +153,8 @@ Got a scan server up so I can get scans off the phone without AirDrop. Flask on 
 
 App can sign up / sign in and upload a scan with its mesh, the site shows your scans with a 3D viewer (points or mesh) and download buttons. Uploading the same scan again just replaces it. Added Remove from site so I can show uploading again without deleting it off the phone. Also a Download from account button so a second phone can pull everything down. Everything else still works without signing in.
 
+Cleaned up the app UI too, it felt plain and didn't tell you much. Scanning screen has an info panel now (points, time, frames, tracking, distance) and a labeled bar at the bottom. Save asks for a name so the date isn't the title, skip and it's Untitled scan. Library has little thumbnails and mesh / uploaded tags, and the upload button says if it's on the site already or needs the new mesh. Added an Account & Settings page with who you're signed in as, the ICP switch and storage.
+
 **Plan going forward:**
 
 - Export the fan, open it in Blender and SolidWorks, check it comes in at the right size. Measure the real fan with a tape measure and compare, that's the last part of the MVP
@@ -162,5 +164,3 @@ App can sign up / sign in and upload a scan with its mesh, the site shows your s
 - Fill holes so the STL is watertight
 - Come back to ICP if a scan needs it, maybe only match surfaces facing the same way
 - Color last
-- Upload status in the app so it's obvious what's on the site already
-- Clean up the app UI, it's pretty plain and doesn't tell you much
