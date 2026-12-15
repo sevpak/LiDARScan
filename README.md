@@ -71,3 +71,16 @@ git clone https://github.com/sevpak/capstone-lidar-app.git
 3. With a free account, the first launch gets blocked with an "Untrusted Developer" message. On your phone, go to Settings > General > VPN & Device Management, tap your Apple ID under Developer App, and trust it. Then open the app again.
 4. Run builds Release on purpose, it's set in the shared scheme. Meshing is really slow in Debug.
 5. Allow camera access when it asks.
+
+### 6. In-app
+
+1. Press the record button at the bottom, and paint your LiDAR points over your desired object.
+2. When finished, stop the recording and save to your library using the button next to the record button.
+3. Open your library via another button at the bottom, and navigate to your most recent scan (should be at the top).
+4. Pan, rotate, and zoom around your point cloud to verify
+5. When satisfied, mesh it using the mesh button and wait for the mesh to complete (meshing time depends on scan size).
+6. You can now view the mesh the same way as the point cloud
+7. Upload to website via the upload button (make sure you are signed in through the profile button at the top of the library)
+8. Visit https://34.169.108.230 and login with the same info as you did on the phone, and you should land in a library similar to that on the phone, with your most recent mesh at the top.
+9. Viewing works the same as the phone, and you can download as a.obj or .stl which can be imported into your 3D software of choice.
+Notes: quality of scans are not perfect, and also depends on the object being scanned and effort put into the scan.
