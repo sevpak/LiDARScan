@@ -83,4 +83,4 @@ git clone https://github.com/sevpak/capstone-lidar-app.git
 7. Upload to website via the upload button (make sure you are signed in through the profile button at the top of the library)
 8. Visit https://34.169.108.230 and login with the same info as you did on the phone, and you should land in a library similar to that on the phone, with your most recent mesh at the top.
 9. Viewing works the same as the phone, and you can download as a.obj or .stl which can be imported into your 3D software of choice.
-Notes: quality of scans are not perfect, and also depends on the object being scanned and effort put into the scan.
+- Notes: quality of scans are not perfect, and also depends on the object being scanned and effort put into the scan.
