@@ -121,23 +121,59 @@ def icp(src, T, tree, model, model_normals, rounds=20):
         # how far each point is off its matched surface, along that surface's normal
         off = np.einsum("ij,ij->i", p - q, n)
         # a tiny turn w around center plus a slide t changes that by
-        # w·((p - center) × n) + t·n. find the w and t that make every
-        # point's offset as close to zero as possible (least squares)
-        A = np.hstack([np.cross(p - center, n), n])
+        # w·((p - center) × n) + t·n. only turning around up (y) is allowed,
+        # ARKit gets "down" exactly from the motion sensors and letting ICP
+        # tip frames tilted the whole scan 2.6° on fan4. so w = (0, wy, 0)
+        # and the unknowns are wy plus the 3 slides. find the ones that make
+        # every point's offset as close to zero as possible (least squares)
+        A = np.hstack([np.cross(p - center, n)[:, 1:2], n])
         H = A.T @ A
         # a little extra on the diagonal so directions the surface can't pin
         # down (sliding along a flat wall) stay put instead of going wild
-        H += 1e-6 * len(p) * np.eye(6)
+        H += 1e-6 * len(p) * np.eye(4)
         x = np.linalg.solve(H, -A.T @ off)
 
         step = np.eye(4)
-        R = Rotation.from_rotvec(x[:3]).as_matrix()
+        R = Rotation.from_rotvec([0, x[0], 0]).as_matrix()
         step[:3, :3] = R
-        step[:3, 3] = center - R @ center + x[3:]
+        step[:3, 3] = center - R @ center + x[1:]
         T = step @ T
         if np.linalg.norm(x) < 1e-6:
             break
     return T
+
+
+def balanced_points(depth, conf, K, per_direction=150):
+    """Points for ICP picked so every direction the surfaces face gets about
+    the same say (normal-space sampling, Rusinkiewicz and Levoy 2001). The
+    floor is most of every frame, so without this ICP lined up the floor and
+    let the object slip. Which way each point faces comes from its neighbors
+    2 pixels over, same as BalancedPoints in Frames.swift."""
+    h, w = depth.shape
+    ok = (conf >= MIN_CONF) & (depth >= MIN_DISTANCE) & (depth <= MAX_DISTANCE)
+    rows, cols = np.mgrid[0:h, 0:w]
+    ok &= (cols >= BORDER) & (cols < w - BORDER) & (rows >= BORDER) & (rows < h - BORDER)
+    pix = np.stack([cols + 0.5, rows + 0.5, np.ones_like(depth)], -1)
+    cam = (pix @ np.linalg.inv(K).T) * depth[..., None]
+    cam[..., 1:] *= -1
+    ys, xs = np.mgrid[2:h - 2:2, 2:w - 2:2]
+    d = depth[ys, xs]
+    good = ok[ys, xs] & ok[ys, xs - 2] & ok[ys, xs + 2] & ok[ys - 2, xs] & ok[ys + 2, xs]
+    for dy, dx in [(0, -2), (0, 2), (-2, 0), (2, 0)]:
+        good &= np.abs(depth[ys + dy, xs + dx] - d) < 0.03
+    ys, xs = ys[good], xs[good]
+    p = cam[ys, xs]
+    nrm = np.cross(cam[ys, xs + 2] - cam[ys, xs - 2], cam[ys + 2, xs] - cam[ys - 2, xs])
+    nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+    nrm *= np.sign(np.einsum("ij,ij->i", nrm, -p))[:, None]  # face the camera
+    key = np.round(nrm * 2).astype(int) @ np.array([100, 10, 1])
+    picked = []
+    for k in np.unique(key):
+        idx = np.nonzero(key == k)[0]
+        if len(idx) > per_direction:
+            idx = idx[np.arange(per_direction) * len(idx) // per_direction]
+        picked.append(idx)
+    return p[np.concatenate(picked)] if picked else p
 
 
 def line_up(poses, K, depth, conf):
@@ -154,7 +190,7 @@ def line_up(poses, K, depth, conf):
         # along a wall), the fixes wandered and piled up to 8cm+ off
         T = poses[i]
         if tree is not None:
-            T = icp(src, T, tree, model, model_normals)
+            T = icp(balanced_points(depth[i], conf[i], K[i]), T, tree, model, model_normals)
             # if it wants to move this frame's surface more than a match
             # distance, either ICP latched onto the wrong thing or ARKit's
             # guess was way off. can't trust either, so leave the frame out.
@@ -192,10 +228,12 @@ def test():
     tree = cKDTree(corner)
     corner_normals = normals(corner, tree)
 
-    # a frame that's off by 2 degrees and 1.5cm. ICP should find the way back
+    # a frame that's turned 1.5 degrees around up and off by 1.5cm. ICP
+    # should find the way back. only around up since that's all it's
+    # allowed to turn (ARKit keeps "down" right)
     src = corner[rng.choice(len(corner), 3000)] + rng.normal(0, 0.001, (3000, 3))
     off = np.eye(4)
-    off[:3, :3] = Rotation.from_euler("xyz", [1, -1, 1.5], degrees=True).as_matrix()
+    off[:3, :3] = Rotation.from_euler("y", 1.5, degrees=True).as_matrix()
     off[:3, 3] = [0.01, -0.005, 0.01]
     T = icp(src, off, tree, corner, corner_normals, rounds=50)
     assert np.abs(T - np.eye(4)).max() < 1e-3, T

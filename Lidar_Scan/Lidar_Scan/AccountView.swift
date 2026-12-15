@@ -42,7 +42,7 @@ struct AccountView: View {
             } header: {
                 Text("Meshing")
             } footer: {
-                Text("Slower. Fixes drift on longer scans, can drop frames it can't match.")
+                Text("Lines the frames up with each other. Flattens floors and walls a lot, but can wash out thin parts like chair spokes. Slower.")
             }
 
             Section {

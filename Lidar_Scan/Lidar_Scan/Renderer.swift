@@ -36,6 +36,8 @@ final class Renderer: NSObject, MTKViewDelegate {
 
     // world space points to draw as dots, empty until someone hands us some
     var points: [simd_float3] = []
+    // which way each point's surface faces, AR mode only (see pointVertexAR)
+    var normals: [simd_float3] = []
 
     // a mesh to draw as solid triangles, viewer only. copied to the GPU once
     // when it's set instead of every frame like the points, since it's big
@@ -164,16 +166,14 @@ final class Renderer: NSObject, MTKViewDelegate {
             viewProjection = frame.camera.projectionMatrix(for: orientation, viewportSize: view.bounds.size, zNear: 0.001, zFar: 1000)
                 * frame.camera.viewMatrix(for: orientation)
 
-            if let depthMap = frame.sceneDepth?.depthMap,
+            // smoothed depth, the raw one flickers (see ARScanView)
+            if let depthMap = (frame.smoothedSceneDepth ?? frame.sceneDepth)?.depthMap,
                let texture = makeTexture(from: depthMap, plane: 0, format: .r32Float) {
                 liveDepth = texture
                 let width = CVPixelBufferGetWidth(depthMap), height = CVPixelBufferGetHeight(depthMap)
-                // 2cm is a guess, tune by eye. too small and the near side
-                // flickers from sensor noise, too big and the far side of
-                // thin things still shows
                 depthCheck = DepthCheck(worldToCamera: frame.camera.transform.inverse,
                                         intrinsics: frame.depthIntrinsics(width: width, height: height),
-                                        margin: 0.02)
+                                        cameraPosition: simd_make_float3(frame.camera.transform.columns.3))
             }
 
         case .viewer(let camera):
@@ -201,8 +201,10 @@ final class Renderer: NSObject, MTKViewDelegate {
            let pointBuffer = view.device?.makeBuffer(bytes: points, length: points.count * MemoryLayout<simd_float3>.stride) {
             // the camera pass ran with Metal's default depth state, which
             // doesn't write depth, so the feed never hides any dots
-            if var depthCheck, let liveDepth {
+            if var depthCheck, let liveDepth, normals.count == points.count,
+               let normalBuffer = view.device?.makeBuffer(bytes: normals, length: normals.count * MemoryLayout<simd_float3>.stride) {
                 encoder.setRenderPipelineState(arPointPipeline)
+                encoder.setVertexBuffer(normalBuffer, offset: 0, index: 4)
                 encoder.setVertexBytes(&depthCheck, length: MemoryLayout<DepthCheck>.stride, index: 3)
                 encoder.setVertexTexture(CVMetalTextureGetTexture(liveDepth), index: 0)
             } else {
@@ -251,5 +253,5 @@ final class Renderer: NSObject, MTKViewDelegate {
 struct DepthCheck {
     var worldToCamera: simd_float4x4
     var intrinsics: simd_float3x3
-    var margin: Float
+    var cameraPosition: simd_float3
 }

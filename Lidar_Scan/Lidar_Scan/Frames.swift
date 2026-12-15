@@ -49,20 +49,53 @@ nonisolated enum Frames {
     // every kept pixel as a 3D point in camera space (ARKit's: y up, z back).
     // stride 4 = every 4th pixel each way, what ICP uses
     static func cameraPoints(_ f: RecordedFrame, stride step: Int = 1) -> [simd_float3] {
-        let fx = f.intrinsics[0][0], fy = f.intrinsics[1][1]
-        let cx = f.intrinsics[2][0], cy = f.intrinsics[2][1]
         var out: [simd_float3] = []
         for y in stride(from: 0, to: f.height, by: step) {
             for x in stride(from: 0, to: f.width, by: step) {
                 guard let d = depth(f, x: x, y: y) else { continue }
-                // middle of the pixel, same as ARScanView. image has y down
-                // and z forward, ARKit's camera has y up and z back, so flip both
-                let px = (Float(x) + 0.5 - cx) / fx * d
-                let py = (Float(y) + 0.5 - cy) / fy * d
-                out.append(simd_float3(px, -py, -d))
+                out.append(cameraPoint(f, x, y, d))
             }
         }
         return out
+    }
+
+    // one pixel + its depth as a point in camera space. middle of the pixel,
+    // same as ARScanView. image has y down and z forward, ARKit's camera has
+    // y up and z back, so flip both
+    static func cameraPoint(_ f: RecordedFrame, _ x: Int, _ y: Int, _ d: Float) -> simd_float3 {
+        let fx = f.intrinsics[0][0], fy = f.intrinsics[1][1]
+        let cx = f.intrinsics[2][0], cy = f.intrinsics[2][1]
+        return simd_float3((Float(x) + 0.5 - cx) / fx * d, -((Float(y) + 0.5 - cy) / fy * d), -d)
+    }
+
+    // points for ICP to line up, picked so every direction the surfaces face
+    // gets about the same say ("normal-space sampling", Rusinkiewicz and Levoy,
+    // "Efficient Variants of the ICP Algorithm", 2001). without it the floor
+    // is most of every frame, so ICP lined up the floor and let the object
+    // slip (the chair's back came out doubled). which way each point faces
+    // comes from its neighbors 2 pixels over, same as the live dots
+    static func balancedPoints(_ f: RecordedFrame, perDirection: Int = 150) -> [simd_float3] {
+        var groups: [SIMD3<Int32>: [simd_float3]] = [:]
+        for y in stride(from: 2, to: f.height - 2, by: 2) {
+            for x in stride(from: 2, to: f.width - 2, by: 2) {
+                guard let d = depth(f, x: x, y: y),
+                      let l = depth(f, x: x - 2, y: y), let r = depth(f, x: x + 2, y: y),
+                      let u = depth(f, x: x, y: y - 2), let dn = depth(f, x: x, y: y + 2),
+                      max(abs(l - d), abs(r - d), abs(u - d), abs(dn - d)) < 0.03 else { continue }
+                let p = cameraPoint(f, x, y, d)
+                let across = cameraPoint(f, x + 2, y, r) - cameraPoint(f, x - 2, y, l)
+                let down = cameraPoint(f, x, y + 2, dn) - cameraPoint(f, x, y - 2, u)
+                var n = simd_normalize(simd_cross(across, down))
+                if n.x.isNaN { continue }
+                if simd_dot(n, -p) < 0 { n = -n }  // face the camera
+                // rounding n * 2 sorts directions into ~26 rough groups
+                groups[SIMD3<Int32>((n * 2).rounded(.toNearestOrAwayFromZero)), default: []].append(p)
+            }
+        }
+        // up to perDirection from each group, spread evenly through it
+        return groups.values.flatMap { g -> [simd_float3] in
+            g.count <= perDirection ? g : (0..<perDirection).map { g[$0 * g.count / perDirection] }
+        }
     }
 
     static func toWorld(_ T: simd_float4x4, _ points: [simd_float3]) -> [simd_float3] {

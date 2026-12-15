@@ -52,6 +52,7 @@ fragment float4 cameraFragment(CameraVertexOut in [[stage_in]],
 struct PointVertexOut {
     float4 position [[position]];
     float size [[point_size]]; // how big the dot is, in pixels
+    float shade;               // 1 = full brightness
 };
 
 // places one saved point. viewProjection is the camera's position and
@@ -67,6 +68,7 @@ static PointVertexOut placePoint(float3 p, float4x4 viewProjection, float2 point
     // is the overall size, pointSize.y is the falloff: 1 is real
     // perspective, higher makes far dots shrink faster. Renderer picks both
     out.size = clamp(pointSize.x / pow(out.position.w, pointSize.y), 1.0, 12.0);
+    out.shade = 1;
     return out;
 }
 
@@ -77,43 +79,80 @@ vertex PointVertexOut pointVertex(uint vid [[vertex_id]],
     return placePoint(points[vid], viewProjection, pointSize);
 }
 
-// what the AR point shader needs to know about this frame's LiDAR depth
+// what the AR point shader needs to know about this frame
 struct DepthCheck {
     float4x4 worldToCamera; // undoes the camera's pose
     float3x3 intrinsics;    // lens math scaled to the depth map
-    float margin;           // how far behind the real surface still counts as visible
+    float3 cameraPosition;  // where the phone is, in world space
 };
 
-// same as pointVertex but for AR mode: dots behind what the camera sees
-// right now (the far side of an object) don't get drawn, so they don't
-// cover up the side you're scanning. works out which depth pixel the dot
-// lands on, same math as TSDF.swift, and compares distances
+// AR mode version of pointVertex. two ways a dot gets hidden so it doesn't
+// cover up the side you're scanning:
+//
+// 1. it faces away from the camera (the back of an object). uses the
+//    direction saved with each dot, so it doesn't depend on the noisy live
+//    depth and doesn't flicker
+// 2. it's behind something the LiDAR sees right now (a wall behind the fan).
+//    same pixel math as TSDF.swift, compared against the smoothed depth
+//
+// both shrink the dot away over a range instead of cutting it off, so
+// small wobbles fade a little instead of blinking on and off
 vertex PointVertexOut pointVertexAR(uint vid [[vertex_id]],
                                     const device float3 *points [[buffer(0)]],
                                     constant float4x4 &viewProjection [[buffer(1)]],
                                     constant float2 &pointSize [[buffer(2)]],
                                     constant DepthCheck &check [[buffer(3)]],
+                                    const device float3 *normals [[buffer(4)]],
                                     texture2d<float> depth [[texture(0)]]) {
-    PointVertexOut out = placePoint(points[vid], viewProjection, pointSize);
-    float4 c = check.worldToCamera * float4(points[vid], 1);
-    // ARKit's camera looks down -z
-    float ahead = -c.z;
-    if (ahead <= 0) return out;
-    float u = check.intrinsics[0][0] * c.x / ahead + check.intrinsics[2][0];
-    float v = check.intrinsics[1][1] * -c.y / ahead + check.intrinsics[2][1];
-    // off the edge of the depth map, nothing to compare with, leave it
-    if (u < 0 || v < 0 || u >= depth.get_width() || v >= depth.get_height()) return out;
-    float d = depth.read(uint2(u, v)).r;
-    if (d > 0 && ahead > d + check.margin) {
-        // put it outside the screen box (-1 to 1) so the GPU skips it
-        out.position = float4(2, 2, 2, 1);
+    float3 p = points[vid];
+    PointVertexOut out = placePoint(p, viewProjection, pointSize);
+    float keep = 1;
+
+    // 1. facing. 1 = straight at the camera, 0 = edge on, below 0 = away.
+    // zero length means it had no direction, those just stay
+    float3 n = normals[vid];
+    float3 toCamera = normalize(check.cameraPosition - p);
+    if (length(n) > 0.5) {
+        float facing = dot(n, toCamera);
+        keep *= smoothstep(-0.1, 0.15, facing);
+        // brighter the more it faces you, so the dots read as a surface
+        out.shade = 0.45 + 0.55 * saturate(facing);
     }
+
+    // 2. behind something. checks 5 depth pixels around the spot and uses
+    // the farthest, so right at an object's outline (where the depth is
+    // smeared) it doesn't flip between the object and what's behind it
+    float4 c = check.worldToCamera * float4(p, 1);
+    float ahead = -c.z;  // ARKit's camera looks down -z
+    if (ahead > 0) {
+        float u = check.intrinsics[0][0] * c.x / ahead + check.intrinsics[2][0];
+        float v = check.intrinsics[1][1] * -c.y / ahead + check.intrinsics[2][1];
+        int w = depth.get_width(), h = depth.get_height();
+        float farthest = 0;
+        int2 offsets[5] = { int2(0, 0), int2(-2, 0), int2(2, 0), int2(0, -2), int2(0, 2) };
+        for (int k = 0; k < 5; k++) {
+            int2 at = int2(u, v) + offsets[k];
+            if (at.x >= 0 && at.y >= 0 && at.x < w && at.y < h) {
+                farthest = max(farthest, depth.read(uint2(at)).r);
+            }
+        }
+        if (farthest > 0) {
+            // how far behind counts grows with distance since depth gets
+            // less exact further out. 2cm or 5%, tune by eye
+            float margin = max(0.02, 0.05 * farthest);
+            keep *= 1 - smoothstep(margin, 2 * margin, ahead - farthest);
+        }
+    }
+
+    out.size *= keep;
+    // fully gone: put it outside the screen box (-1 to 1) so the GPU skips it
+    if (keep < 0.05) out.position = float4(2, 2, 2, 1);
     return out;
 }
 
-// every dot is the same solid cyan for now
-fragment float4 pointFragment() {
-    return float4(0, 1, 1, 1);
+// cyan, darker the more the dot turns away (AR only, see pointVertexAR)
+fragment float4 pointFragment(PointVertexOut in [[stage_in]]) {
+    return float4(float3(0, 1, 1) * in.shade, 1);
 }
 
 struct MeshVertexOut {
