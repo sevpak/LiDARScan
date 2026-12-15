@@ -4,6 +4,8 @@ Last updated: 12/15
 
 Where the project actually ended up. Everything else in `docs/` got written as I went, so it's basically scratchwork. Each one's right for the day it was written, but a lot got changed after.
 
+How I used AI on this project is in [AI Disclosure](AI%20Disclosure.md).
+
 ---
 
 ## Where it's at
