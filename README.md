@@ -14,6 +14,8 @@ Scans can also go up to a small server (`server/`) so they're easy to grab on a 
 
 The `tools` folder has Python scripts for checking scans on the Mac. `measure_scan.py` measures saved scans so changes can be compared with actual numbers instead of eyeballing, `rebuild_scan.py` rebuilds a scan from its `.frames`, and `make_mesh.py` meshes one with Open3D. `mesh_check.sh` builds the app's Swift meshing code on the Mac and tests it. `app_check.sh` does the same for names, thumbnails and upload status. Pull scans off the phone with `xcrun devicectl device copy from --device <device id> --domain-type appDataContainer --domain-identifier <bundle id> --source Documents/scans --destination <folder>` (the folder has to exist already), then run `python3 tools/measure_scan.py <folder>/*.scan`. It prints how flat and thick a wall or floor came out and how big a box is. Needs numpy.
 
+Checks: `./tools/app_check.sh`, `./tools/mesh_check.sh test`, `python3 tools/<script>.py --test` for each Python script, and `cd server && python3 -m unittest test_app` for the server. They all print ok when everything passes.
+
 Technologies used:
 
 - Swift
@@ -65,5 +67,5 @@ git clone https://github.com/sevpak/capstone-lidar-app.git
 1. In Xcode's toolbar at the top, pick your phone as the run destination.
 2. Hit Run (arrow button) in the top left. The first build takes a minute or two.
 3. With a free account, the first launch gets blocked with an "Untrusted Developer" message. On your phone, go to Settings > General > VPN & Device Management, tap your Apple ID under Developer App, and trust it. Then open the app again.
-4. Meshing is really slow in a Debug build. Go to Product > Scheme > Edit Scheme > Run > Info and set Build Configuration to Release.
+4. Run builds Release on purpose, it's set in the shared scheme. Meshing is really slow in Debug.
 5. Allow camera access when it asks.
