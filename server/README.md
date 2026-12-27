@@ -10,10 +10,10 @@ How it all works is in `docs/Scan Server Notes.md`, this is just how to run it.
 cd server
 python3 -m venv venv && . venv/bin/activate
 pip install -r requirements.txt
-flask --app app run
+SIGNUPS=open flask --app app run
 ```
 
-Site's at http://127.0.0.1:5000. Database and scans go in `server/data/` (gitignored). The app always talks to the GCP IP (`ScanServer.baseURL`) so local is just for the site and the tests.
+`SIGNUPS=open` is so you can make an account locally. Site's at http://127.0.0.1:5000. Database and scans go in `server/data/` (gitignored). The app always talks to the GCP IP (`ScanServer.baseURL`) so local is just for the site and the tests.
 
 ## Tests
 
@@ -70,6 +70,10 @@ gcloud compute ssh scan-server --zone us-west1-b --command "sudo -u scans cp /va
 - `/opt/certbot` certbot from pip
 
 Logs: `sudo journalctl -u scan-server`
+
+## Sign ups
+
+Closed by default so randoms can't make accounts and upload to the VM. To let someone sign up, add `SIGNUPS=open` to `/etc/scan-server/env` and `sudo systemctl restart scan-server`, then take it back out after.
 
 ## Cert
 

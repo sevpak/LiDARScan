@@ -6,6 +6,6 @@
   <label>Email <input name="email" type="email" value="{{ email or '' }}" required autofocus autocomplete="email"></label>
   <label>Password <input name="password" type="password" required autocomplete="{{ pw_complete }}"></label>
   <button class="primary">{{ heading }}</button>
-  <p class="muted">{{ other_text }} <a href="{{ other_url }}">{{ other_link }}</a></p>
+  {% if other_url %}<p class="muted">{{ other_text }} <a href="{{ other_url }}">{{ other_link }}</a></p>{% endif %}
 </form>
 {% endblock %}

@@ -19,12 +19,13 @@ enum ScanServer {
     static let baseURL = URL(string: "https://34.169.108.230")!
 
     enum ScanServerError: LocalizedError {
-        case badLogin, emailTaken, notSignedIn, server(Int)
+        case badLogin, emailTaken, signupsClosed, notSignedIn, server(Int)
 
         var errorDescription: String? {
             switch self {
             case .badLogin: "Wrong email or password."
             case .emailTaken: "That email already has an account."
+            case .signupsClosed: "Sign ups are closed."
             case .notSignedIn: "Signed out, sign in again."
             case .server(let code): "Server error (\(code))."
             }
@@ -156,6 +157,7 @@ enum ScanServer {
             token = try JSONDecoder().decode(Reply.self, from: data).token
             self.email = email
         case 401: throw ScanServerError.badLogin
+        case 403: throw ScanServerError.signupsClosed
         case 409: throw ScanServerError.emailTaken
         default: throw ScanServerError.server(code)
         }
