@@ -6,6 +6,7 @@
 //
 
 import ARKit
+import CoreImage
 import simd
 
 /// Saves the raw depth data for keyframes while scanning, so the points can
@@ -17,6 +18,11 @@ import simd
 ///   width, height   2 x UInt32
 ///   depth           width * height x Float32, row by row, in meters
 ///   confidence      width * height x UInt8, row by row (0 low, 1 medium, 2 high)
+///
+/// The color image for each keyframe goes in a second file (.color) so the
+/// .frames layout stays the same. Same order, one entry per keyframe:
+///   length          UInt32, how many bytes of JPEG follow
+///   jpeg            the camera image at half size (960x720), JPEG
 final class FrameRecorder {
     // only keep a frame once the phone moved or turned this much since the
     // last one kept, so holding still doesn't pile up copies. guesses
@@ -28,25 +34,49 @@ final class FrameRecorder {
     // how many frames got kept this scan, for the info panel
     private(set) var keptCount = 0
 
+    // the "Record color" switch on the settings page. only read at the start
+    // of a recording (see add) so flipping it mid scan can't leave .color
+    // missing frames
+    private var colorThisScan = true
+
     // writing happens on here so the screen doesn't stutter. one at a time
     // in order, so chunks land in the file in the order they came in
     private let queue = DispatchQueue(label: "FrameRecorder")
     private let tempURL = FileManager.default.temporaryDirectory
         .appendingPathComponent("current.frames")
+    private let colorTempURL = FileManager.default.temporaryDirectory
+        .appendingPathComponent("current.color")
     // only touched on queue
     private var handle: FileHandle?
+    private var colorHandle: FileHandle?
+
+    // turns the camera image into a JPEG. making one is slow, so keep it
+    private let imageContext = CIContext()
 
     init() {
         // if the app died mid scan last time, don't add onto that scan's frames
         try? FileManager.default.removeItem(at: tempURL)
+        try? FileManager.default.removeItem(at: colorTempURL)
     }
 
     // called every frame while recording. most frames get skipped
     func add(_ frame: ARFrame) {
         let pose = frame.camera.transform
         if let lastPose, !movedEnough(from: lastPose, to: pose) { return }
+        let start = Date()
+        // first keyframe since a reset, lock in the color setting for this scan
+        if lastPose == nil {
+            // same key the settings page's @AppStorage uses, on by default
+            colorThisScan = UserDefaults.standard.object(forKey: "recordColor") as? Bool ?? true
+        }
+        let withColor = colorThisScan
         guard let sceneDepth = frame.sceneDepth,
               let confidenceMap = sceneDepth.confidenceMap else { return }
+        // just a straight copy of the camera image here, the slow shrinking
+        // and JPEG happen on the queue. doing the JPEG right here held up
+        // ARKit's frames, might be what made tracking drift more on 12/1
+        let image = withColor ? copy(frame.capturedImage) : nil
+        if withColor && image == nil { return }
         lastPose = pose
         keptCount += 1
 
@@ -68,13 +98,31 @@ final class FrameRecorder {
         appendRows(of: depthMap, bytesPerPixel: 4, to: &chunk)
         appendRows(of: confidenceMap, bytesPerPixel: 1, to: &chunk)
 
+        print(String(format: "keyframe took %.1fms", Date().timeIntervalSince(start) * 1000))
+
         queue.async {
+            // if the JPEG fails, skip the whole keyframe so .frames and
+            // .color always have the same number of entries
+            var jpeg: Data?
+            if let image {
+                jpeg = self.colorJPEG(image)
+                if jpeg == nil { return }
+            }
             do {
                 if self.handle == nil {
                     FileManager.default.createFile(atPath: self.tempURL.path, contents: nil)
                     self.handle = try FileHandle(forWritingTo: self.tempURL)
                 }
                 try self.handle?.write(contentsOf: chunk)
+
+                if let jpeg {
+                    if self.colorHandle == nil {
+                        FileManager.default.createFile(atPath: self.colorTempURL.path, contents: nil)
+                        self.colorHandle = try FileHandle(forWritingTo: self.colorTempURL)
+                    }
+                    var length = UInt32(jpeg.count)
+                    try self.colorHandle?.write(contentsOf: Data(bytes: &length, count: 4) + jpeg)
+                }
             } catch {
                 print("frame write failed: \(error)")
             }
@@ -86,10 +134,14 @@ final class FrameRecorder {
     // of them, same as the points
     func save(nextTo scanURL: URL) {
         let dest = scanURL.deletingPathExtension().appendingPathExtension("frames")
+        let colorDest = scanURL.deletingPathExtension().appendingPathExtension("color")
         queue.async {
             guard self.handle != nil else { return } // nothing recorded yet
             do {
                 try FileManager.default.copyItem(at: self.tempURL, to: dest)
+                if self.colorHandle != nil {  // color was off for this scan
+                    try FileManager.default.copyItem(at: self.colorTempURL, to: colorDest)
+                }
             } catch {
                 print("frames save failed: \(error)")
             }
@@ -103,7 +155,20 @@ final class FrameRecorder {
             try? self.handle?.close()
             self.handle = nil
             try? FileManager.default.removeItem(at: self.tempURL)
+            try? self.colorHandle?.close()
+            self.colorHandle = nil
+            try? FileManager.default.removeItem(at: self.colorTempURL)
         }
+    }
+
+    // the camera image at half size as a JPEG. CIImage reads the camera's
+    // YCbCr format and turns it into normal RGB itself. 0.8 quality is a
+    // guess, about 100KB a frame instead of ~3MB raw
+    private func colorJPEG(_ image: CVPixelBuffer) -> Data? {
+        let half = CIImage(cvPixelBuffer: image).transformed(by: CGAffineTransform(scaleX: 0.5, y: 0.5))
+        guard let sRGB = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        let quality = CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String)
+        return imageContext.jpegRepresentation(of: half, colorSpace: sRGB, options: [quality: 0.8])
     }
 
     private func movedEnough(from a: simd_float4x4, to b: simd_float4x4) -> Bool {
@@ -114,6 +179,33 @@ final class FrameRecorder {
         let angle = (simd_quatf(a).inverse * simd_quatf(b)).angle
         let turned = min(angle, 2 * .pi - angle)
         return moved > minMove || turned > minTurn
+    }
+
+    // our own copy of a camera image, so ARKit gets its buffer back right
+    // away. the camera image has 2 planes (brightness, then color at half
+    // size), copied row by row since rows can have padding at the end
+    private func copy(_ source: CVPixelBuffer) -> CVPixelBuffer? {
+        var dest: CVPixelBuffer?
+        CVPixelBufferCreate(nil, CVPixelBufferGetWidth(source), CVPixelBufferGetHeight(source),
+                            CVPixelBufferGetPixelFormatType(source), nil, &dest)
+        guard let dest else { return nil }
+        CVPixelBufferLockBaseAddress(source, .readOnly)
+        CVPixelBufferLockBaseAddress(dest, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(source, .readOnly)
+            CVPixelBufferUnlockBaseAddress(dest, [])
+        }
+        for plane in 0..<CVPixelBufferGetPlaneCount(source) {
+            guard let from = CVPixelBufferGetBaseAddressOfPlane(source, plane),
+                  let to = CVPixelBufferGetBaseAddressOfPlane(dest, plane) else { return nil }
+            let fromRow = CVPixelBufferGetBytesPerRowOfPlane(source, plane)
+            let toRow = CVPixelBufferGetBytesPerRowOfPlane(dest, plane)
+            let rowBytes = min(fromRow, toRow)
+            for y in 0..<CVPixelBufferGetHeightOfPlane(source, plane) {
+                memcpy(to + y * toRow, from + y * fromRow, rowBytes)
+            }
+        }
+        return dest
     }
 
     // rows in a pixel buffer can have extra padding at the end, so copy just

@@ -98,6 +98,17 @@ struct ContentView: View {
                     Text("· \(Int((distance * 100).rounded())) cm away")
                         .foregroundStyle(.secondary)
                 }
+                // how many frames ARKit is giving us, should be ~60. orange
+                // if it's dropping, plus the phone's temperature if it's
+                // warm, since both can make tracking drift
+                if let fps = stats.fps {
+                    Text("· \(Int(fps.rounded())) fps")
+                        .foregroundStyle(fps < 50 ? .orange : .secondary)
+                }
+                if stats.thermal != .nominal {
+                    Text("· \(stats.thermal.name)")
+                        .foregroundStyle(stats.thermal.rawValue >= ProcessInfo.ThermalState.serious.rawValue ? .orange : .secondary)
+                }
             }
             .font(.footnote)
         }
@@ -239,8 +250,20 @@ struct ContentView: View {
             let url = try ScanStore.save(coordinator.points)
             coordinator.recorder.save(nextTo: url)
             try? ScanStore.setTitle(title, for: url)
+            let fps = coordinator.recordingFPS
+            ScanStore.writeInfo([
+                "recordColor": UserDefaults.standard.object(forKey: "recordColor") as? Bool ?? true,
+                "fpsAverage": fps.isEmpty ? 0 : fps.reduce(0, +) / Double(fps.count),
+                "fpsLowest": fps.min() ?? 0,
+                "phoneTemperature": coordinator.worstThermal.name,
+            ], nextTo: url)
             // thumbnail off the main thread, it reads the scan back off disk
             Task.detached { ScanStore.makeThumbnail(for: url) }
+            // start fresh so the next scan doesn't carry this one's frames,
+            // same as Clear. the recorder copies the frames out before it
+            // clears them, both happen in order on its queue
+            coordinator.reset()
+            recordedBefore = 0
             lastSaveTick = Date()
             // swap the check mark back once the time is up
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {

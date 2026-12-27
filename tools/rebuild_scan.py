@@ -18,6 +18,9 @@ from scipy.spatial.transform import Rotation
 # same filters as the live scan in ARScanView.swift
 MIN_DISTANCE, MAX_DISTANCE = 0.15, 0.8
 HIGH = 2  # ARConfidenceLevel.high
+# keep medium too. was high only since 11/5, but thin parts (the chair spokes)
+# only ever come back medium, so high only erased them
+MIN_CONF = 1
 VOXEL = 0.005  # 5mm, same grid size as the live dedupe
 # skip this many pixels around the edge of the depth map. readings out there
 # are the least accurate and made a haze seeping past corners. the live scan
@@ -44,12 +47,30 @@ def load_frames(path):
     return poses.astype(np.float64), K.astype(np.float64), depth, conf
 
 
+def load_colors(path):
+    """The color image for each keyframe from a .color file, as height x
+    width x 3 arrays (RGB, 0-255). Layout is in FrameRecorder.swift: per
+    keyframe a 4 byte length, then that many bytes of JPEG."""
+    import io
+    from PIL import Image
+    raw = open(path, "rb").read()
+    images, at = [], 0
+    while at + 4 <= len(raw):
+        n = int(np.frombuffer(raw[at:at + 4], "<u4")[0])
+        # last one got cut off if the app died mid write, leave it off
+        if at + 4 + n > len(raw):
+            break
+        images.append(np.asarray(Image.open(io.BytesIO(raw[at + 4:at + 4 + n])).convert("RGB")))
+        at += 4 + n
+    return images
+
+
 def camera_points(depth, conf, K, stride=1):
     # same unprojection as ARScanView: middle of the pixel, times depth,
     # then flip y and z from image style to ARKit's camera space
     h, w = depth.shape
     d = depth[::stride, ::stride]
-    keep = (conf[::stride, ::stride] == HIGH) & (d >= MIN_DISTANCE) & (d <= MAX_DISTANCE)
+    keep = (conf[::stride, ::stride] >= MIN_CONF) & (d >= MIN_DISTANCE) & (d <= MAX_DISTANCE)
     rows, cols = np.mgrid[0:h:stride, 0:w:stride]
     keep &= (cols >= BORDER) & (cols < w - BORDER) & (rows >= BORDER) & (rows < h - BORDER)
     ys, xs = np.nonzero(keep)
@@ -100,23 +121,59 @@ def icp(src, T, tree, model, model_normals, rounds=20):
         # how far each point is off its matched surface, along that surface's normal
         off = np.einsum("ij,ij->i", p - q, n)
         # a tiny turn w around center plus a slide t changes that by
-        # w·((p - center) × n) + t·n. find the w and t that make every
-        # point's offset as close to zero as possible (least squares)
-        A = np.hstack([np.cross(p - center, n), n])
+        # w·((p - center) × n) + t·n. only turning around up (y) is allowed,
+        # ARKit gets "down" exactly from the motion sensors and letting ICP
+        # tip frames tilted the whole scan 2.6° on fan4. so w = (0, wy, 0)
+        # and the unknowns are wy plus the 3 slides. find the ones that make
+        # every point's offset as close to zero as possible (least squares)
+        A = np.hstack([np.cross(p - center, n)[:, 1:2], n])
         H = A.T @ A
         # a little extra on the diagonal so directions the surface can't pin
         # down (sliding along a flat wall) stay put instead of going wild
-        H += 1e-6 * len(p) * np.eye(6)
+        H += 1e-6 * len(p) * np.eye(4)
         x = np.linalg.solve(H, -A.T @ off)
 
         step = np.eye(4)
-        R = Rotation.from_rotvec(x[:3]).as_matrix()
+        R = Rotation.from_rotvec([0, x[0], 0]).as_matrix()
         step[:3, :3] = R
-        step[:3, 3] = center - R @ center + x[3:]
+        step[:3, 3] = center - R @ center + x[1:]
         T = step @ T
         if np.linalg.norm(x) < 1e-6:
             break
     return T
+
+
+def balanced_points(depth, conf, K, per_direction=150):
+    """Points for ICP picked so every direction the surfaces face gets about
+    the same say (normal-space sampling, Rusinkiewicz and Levoy 2001). The
+    floor is most of every frame, so without this ICP lined up the floor and
+    let the object slip. Which way each point faces comes from its neighbors
+    2 pixels over, same as BalancedPoints in Frames.swift."""
+    h, w = depth.shape
+    ok = (conf >= MIN_CONF) & (depth >= MIN_DISTANCE) & (depth <= MAX_DISTANCE)
+    rows, cols = np.mgrid[0:h, 0:w]
+    ok &= (cols >= BORDER) & (cols < w - BORDER) & (rows >= BORDER) & (rows < h - BORDER)
+    pix = np.stack([cols + 0.5, rows + 0.5, np.ones_like(depth)], -1)
+    cam = (pix @ np.linalg.inv(K).T) * depth[..., None]
+    cam[..., 1:] *= -1
+    ys, xs = np.mgrid[2:h - 2:2, 2:w - 2:2]
+    d = depth[ys, xs]
+    good = ok[ys, xs] & ok[ys, xs - 2] & ok[ys, xs + 2] & ok[ys - 2, xs] & ok[ys + 2, xs]
+    for dy, dx in [(0, -2), (0, 2), (-2, 0), (2, 0)]:
+        good &= np.abs(depth[ys + dy, xs + dx] - d) < 0.03
+    ys, xs = ys[good], xs[good]
+    p = cam[ys, xs]
+    nrm = np.cross(cam[ys, xs + 2] - cam[ys, xs - 2], cam[ys + 2, xs] - cam[ys - 2, xs])
+    nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
+    nrm *= np.sign(np.einsum("ij,ij->i", nrm, -p))[:, None]  # face the camera
+    key = np.round(nrm * 2).astype(int) @ np.array([100, 10, 1])
+    picked = []
+    for k in np.unique(key):
+        idx = np.nonzero(key == k)[0]
+        if len(idx) > per_direction:
+            idx = idx[np.arange(per_direction) * len(idx) // per_direction]
+        picked.append(idx)
+    return p[np.concatenate(picked)] if picked else p
 
 
 def line_up(poses, K, depth, conf):
@@ -133,7 +190,7 @@ def line_up(poses, K, depth, conf):
         # along a wall), the fixes wandered and piled up to 8cm+ off
         T = poses[i]
         if tree is not None:
-            T = icp(src, T, tree, model, model_normals)
+            T = icp(balanced_points(depth[i], conf[i], K[i]), T, tree, model, model_normals)
             # if it wants to move this frame's surface more than a match
             # distance, either ICP latched onto the wrong thing or ARKit's
             # guess was way off. can't trust either, so leave the frame out.
@@ -171,10 +228,12 @@ def test():
     tree = cKDTree(corner)
     corner_normals = normals(corner, tree)
 
-    # a frame that's off by 2 degrees and 1.5cm. ICP should find the way back
+    # a frame that's turned 1.5 degrees around up and off by 1.5cm. ICP
+    # should find the way back. only around up since that's all it's
+    # allowed to turn (ARKit keeps "down" right)
     src = corner[rng.choice(len(corner), 3000)] + rng.normal(0, 0.001, (3000, 3))
     off = np.eye(4)
-    off[:3, :3] = Rotation.from_euler("xyz", [1, -1, 1.5], degrees=True).as_matrix()
+    off[:3, :3] = Rotation.from_euler("y", 1.5, degrees=True).as_matrix()
     off[:3, 3] = [0.01, -0.005, 0.01]
     T = icp(src, off, tree, corner, corner_normals, rounds=50)
     assert np.abs(T - np.eye(4)).max() < 1e-3, T
@@ -188,6 +247,23 @@ def test():
     off[1, 3] = 0.01  # 1cm off the wall (the wall is the y = 0 plane)
     T = icp(src, off, wtree, wall, normals(wall, wtree), rounds=50)
     assert abs(T[1, 3]) < 1e-3 and np.abs(T[[0, 2], 3]).max() < 2e-3, T
+
+    # fake .color file: 2 small JPEGs then a 3rd that got cut off mid write.
+    # should get the 2 whole ones back
+    import io, os, tempfile
+    from PIL import Image
+    raw = b""
+    for size in [(8, 6), (16, 12), (8, 6)]:
+        buf = io.BytesIO()
+        Image.new("RGB", size, (200, 50, 10)).save(buf, "JPEG")
+        jpeg = buf.getvalue()
+        raw += np.uint32(len(jpeg)).tobytes() + jpeg
+    path = os.path.join(tempfile.mkdtemp(), "t.color")
+    with open(path, "wb") as f:
+        f.write(raw[:-10])
+    colors = load_colors(path)
+    assert [c.shape for c in colors] == [(6, 8, 3), (12, 16, 3)], [c.shape for c in colors]
+    assert abs(int(colors[0][3, 4, 0]) - 200) < 10
     print("ok")
 
 

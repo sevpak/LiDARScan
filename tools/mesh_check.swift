@@ -23,6 +23,7 @@ struct MeshCheck {
             testFlatWall()
             testSphere()
             testSmallPieces()
+            try testMeshFiles()
             print("ok")
         } else if args.count == 4 && args[1] == "noicp" {
             // TSDF on ARKit's poses only, to check it against make_mesh.py --no-icp
@@ -32,6 +33,17 @@ struct MeshCheck {
             let mesh = volume.extractMesh()
             print(mesh.vertices.count, "vertices")
             try mesh.vertices.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: URL(fileURLWithPath: args[3] + ".scan"))
+        } else if args.count == 3 && args[1] == "mem" {
+            // memory after each step, to see what's big
+            let frames = try Frames.load(URL(fileURLWithPath: args[2]))
+            print("loaded:", footprintMB(), "MB")
+            let volume = TSDFVolume()
+            for f in frames { volume.integrate(f, pose: f.pose) }
+            print("fused: \(volume.blocks.count) blocks,", footprintMB(), "MB")
+            let mesh = volume.extractMesh()
+            print("extracted:", footprintMB(), "MB,", mesh.vertices.count, "vertices")
+            let clean = mesh.droppingSmallPieces()
+            print("cleaned:", footprintMB(), "MB,", clean.vertices.count, "vertices")
         } else if (args.count == 4 || args.count == 5) && args[1] == "run" {
             try run(URL(fileURLWithPath: args[2]), out: args[3], useICP: args.count == 5 && args[4] == "icp")
         } else {
@@ -170,4 +182,34 @@ func testSmallPieces() {
     // every triangle still points at real vertices after renumbering
     check(after.triangles.allSatisfy { max($0.x, $0.y, $0.z) < UInt32(after.vertices.count) }, "triangles renumbered")
     check(after.triangles.count > before.triangles.count / 2, "big ball kept")
+}
+
+// save the ball as OBJ and STL and read the OBJ back. the files get written
+// in pieces now (big meshes ran out of memory), so check nothing got lost
+// at the piece boundaries
+func testMeshFiles() throws {
+    let volume = TSDFVolume()
+    volume.fill(min: SIMD3(repeating: -0.07), max: SIMD3(repeating: 0.07)) { simd_length($0) - 0.05 }
+    let mesh = volume.extractMesh()
+    let dir = FileManager.default.temporaryDirectory
+    let obj = dir.appendingPathComponent("check.obj"), stl = dir.appendingPathComponent("check.stl")
+    try MeshFile.writeOBJ(mesh, to: obj)
+    try MeshFile.writeSTL(mesh, to: stl)
+    let back = try MeshFile.readOBJ(obj)
+    check(back.triangles == mesh.triangles, "obj triangles come back the same")
+    check(back.vertices.count == mesh.vertices.count, "obj vertex count")
+    check(zip(back.vertices, mesh.vertices).allSatisfy { simd_distance($0, $1) < 1e-6 }, "obj vertices come back the same")
+    let size = try FileManager.default.attributesOfItem(atPath: stl.path)[.size] as! Int
+    check(size == 84 + 50 * mesh.triangles.count, "stl is 84 + 50 bytes per triangle, got \(size)")
+}
+
+// how much memory this process is using right now, the same number iOS
+// kills apps over (phys_footprint)
+func footprintMB() -> Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+    _ = withUnsafeMutablePointer(to: &info) {
+        $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+    }
+    return Int(info.phys_footprint) / 1_000_000
 }

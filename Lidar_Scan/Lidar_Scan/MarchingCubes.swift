@@ -96,7 +96,7 @@ nonisolated extension TSDFVolume {
                     guard let b = near[which] else { seenByAll = false; break }
                     let i = ((gz % n) * n + (gy % n)) * n + (gx % n)
                     if b.weight[i] == 0 { seenByAll = false; break }
-                    value[c] = b.tsdf[i]
+                    value[c] = Float(b.tsdf[i])
                 }
                 // a corner nothing ever saw doesn't mean anything, skip the box
                 if !seenByAll { continue }

@@ -22,8 +22,10 @@ nonisolated enum ICP {
 
     /// Fixed poses for every frame, and which frames to keep (false = ICP
     /// wanted to move it more than 3cm, so it's left out). progress goes 0 to 1.
-    static func lineUp(_ frames: [RecordedFrame],
-                       progress: (Double) -> Void = { _ in }) -> (poses: [simd_float4x4], keep: [Bool]) {
+    // works on a plain [RecordedFrame] (the checks) or a FrameFile (the app)
+    static func lineUp<Recording: RandomAccessCollection<RecordedFrame>>(
+        _ frames: Recording, progress: (Double) -> Void = { _ in }
+    ) -> (poses: [simd_float4x4], keep: [Bool]) where Recording.Index == Int {
         var fixed = frames.map(\.pose)
         var keep = [Bool](repeating: true, count: frames.count)
         // running sum + count of the points in each 5mm cube. the model is
@@ -34,18 +36,19 @@ nonisolated enum ICP {
 
         for i in frames.indices {
             if Task.isCancelled { break }
-            let src = Frames.cameraPoints(frames[i], stride: pointStride)
+            let frame = frames[i]
+            let src = Frames.cameraPoints(frame, stride: pointStride)
             // start from ARKit's guess every time, starting from the last
             // frame's fix made them wander (see rebuild_scan.py)
-            var T = frames[i].pose
+            var T = frame.pose
             if let model {
-                T = icp(src, start: T, model: model)
+                T = icp(Frames.balancedPoints(frame), start: T, model: model)
                 // how far it moved the middle of the frame. too far means
                 // ICP latched onto the wrong thing or ARKit was way off,
                 // can't trust either so leave the frame out
                 let middle = src.reduce(.zero, +) / Float(max(src.count, 1))
                 let moved = simd_distance(simd_make_float3(T * SIMD4(middle, 1)),
-                                          simd_make_float3(frames[i].pose * SIMD4(middle, 1)))
+                                          simd_make_float3(frame.pose * SIMD4(middle, 1)))
                 keep[i] = !src.isEmpty && moved <= matchDistance
             }
             if keep[i] {
@@ -89,30 +92,39 @@ nonisolated enum ICP {
 
             // how far each point is off its matched surface, along that
             // surface's normal. a tiny turn w around center plus a slide t
-            // changes that by w·((p - center) × n) + t·n. find the w and t
-            // that get every point's offset closest to zero (least squares):
-            // build H = sum of a aᵀ and b = sum of a·off, then solve H x = -b
-            var H = [Double](repeating: 0, count: 36)
-            var b = [Double](repeating: 0, count: 6)
+            // changes that by w·((p - center) × n) + t·n.
+            //
+            // only turning around up (y) is allowed, not tipping or rolling.
+            // ARKit gets "down" exactly from the phone's motion sensors, and
+            // letting ICP tip frames made the whole scan tilt 2.6° on fan4.
+            // turning only around y means w = (0, wy, 0), so the turn part
+            // is just wy times the y part of (p - center) × n. that leaves
+            // 4 unknowns (wy and the 3 slides) instead of 6
+            //
+            // find the ones that get every point's offset closest to zero
+            // (least squares): build H = sum of a aᵀ and b = sum of a·off,
+            // then solve H x = -b
+            var H = [Double](repeating: 0, count: 16)
+            var b = [Double](repeating: 0, count: 4)
             for j in ok {
                 let pj = SIMD3<Double>(p[j])
                 let q = SIMD3<Double>(model.points[Int(match[j])])
                 let n = SIMD3<Double>(model.normals[Int(match[j])])
                 let off = simd_dot(pj - q, n)
                 let r = simd_cross(pj - center, n)
-                let a = [r.x, r.y, r.z, n.x, n.y, n.z]
-                for row in 0..<6 {
+                let a = [r.y, n.x, n.y, n.z]
+                for row in 0..<4 {
                     b[row] += a[row] * off
-                    for col in 0..<6 { H[row * 6 + col] += a[row] * a[col] }
+                    for col in 0..<4 { H[row * 4 + col] += a[row] * a[col] }
                 }
             }
             // a little extra on the diagonal so directions the surface can't
             // pin down (sliding along a flat wall) stay put instead of going wild
-            for d in 0..<6 { H[d * 6 + d] += 1e-6 * Double(ok.count) }
-            let x = solve6(H, b.map { -$0 })
+            for d in 0..<4 { H[d * 4 + d] += 1e-6 * Double(ok.count) }
+            let x = solve(H, b.map { -$0 })
 
-            let w = SIMD3<Float>(Float(x[0]), Float(x[1]), Float(x[2]))
-            let t = SIMD3<Float>(Float(x[3]), Float(x[4]), Float(x[5]))
+            let w = SIMD3<Float>(0, Float(x[0]), 0)
+            let t = SIMD3<Float>(Float(x[1]), Float(x[2]), Float(x[3]))
             // turn by the length of w around w's direction (a "rotation vector")
             let angle = simd_length(w)
             let R = angle > 0 ? simd_float3x3(simd_quatf(angle: angle, axis: w / angle)) : matrix_identity_float3x3
@@ -137,28 +149,29 @@ nonisolated enum ICP {
         return (c.x << 42) | (c.y << 21) | c.z
     }
 
-    // solves H x = b for 6 unknowns. plain Gaussian elimination: subtract
+    // solves H x = b, H is n x n stored row by row. plain Gaussian elimination: subtract
     // rows to make zeros below the diagonal, then work back up. swaps in
     // the biggest row first each step so it doesn't divide by something tiny
-    static func solve6(_ H: [Double], _ b: [Double]) -> [Double] {
+    static func solve(_ H: [Double], _ b: [Double]) -> [Double] {
+        let n = b.count
         var m = H, v = b
-        for col in 0..<6 {
-            let pivot = (col..<6).max { abs(m[$0 * 6 + col]) < abs(m[$1 * 6 + col]) }!
+        for col in 0..<n {
+            let pivot = (col..<n).max { abs(m[$0 * n + col]) < abs(m[$1 * n + col]) }!
             if pivot != col {
-                for k in 0..<6 { m.swapAt(col * 6 + k, pivot * 6 + k) }
+                for k in 0..<n { m.swapAt(col * n + k, pivot * n + k) }
                 v.swapAt(col, pivot)
             }
-            for row in (col + 1)..<6 {
-                let f = m[row * 6 + col] / m[col * 6 + col]
-                for k in col..<6 { m[row * 6 + k] -= f * m[col * 6 + k] }
+            for row in (col + 1)..<n {
+                let f = m[row * n + col] / m[col * n + col]
+                for k in col..<n { m[row * n + k] -= f * m[col * n + k] }
                 v[row] -= f * v[col]
             }
         }
-        var x = [Double](repeating: 0, count: 6)
-        for row in (0..<6).reversed() {
+        var x = [Double](repeating: 0, count: n)
+        for row in (0..<n).reversed() {
             var s = v[row]
-            for k in (row + 1)..<6 { s -= m[row * 6 + k] * x[k] }
-            x[row] = s / m[row * 6 + row]
+            for k in (row + 1)..<n { s -= m[row * n + k] * x[k] }
+            x[row] = s / m[row * n + row]
         }
         return x
     }

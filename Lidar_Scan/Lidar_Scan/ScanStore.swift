@@ -87,9 +87,9 @@ enum ScanStore {
 
     static func delete(_ url: URL) throws {
         try FileManager.default.removeItem(at: url)
-        // the recorded frames, mesh files, title and thumbnail for this scan,
-        // if there are any
-        for ext in ["frames", "obj", "stl", "json", "png"] {
+        // the recorded frames, color images, info, mesh files, title and
+        // thumbnail for this scan, if there are any
+        for ext in ["frames", "color", "info", "obj", "stl", "json", "png"] {
             try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension(ext))
         }
     }
@@ -149,6 +149,35 @@ enum ScanStore {
     // X.scan -> X.json, X.png etc
     nonisolated static func sibling(_ url: URL, _ ext: String) -> URL {
         url.deletingPathExtension().appendingPathExtension(ext)
+    }
+
+    // ---- which build made it ----
+
+    // which build of the app this is. version only changes when a PR gets
+    // merged (set in Xcode under General > Version), so test builds in
+    // between share a number. built tells those apart: it's when the app
+    // file itself was made, read off its date on disk
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "?"
+    }
+    static var appBuilt: Date {
+        guard let exe = Bundle.main.executableURL,
+              let values = try? exe.resourceValues(forKeys: [.contentModificationDateKey]),
+              let date = values.contentModificationDate else { return Date() }
+        return date
+    }
+
+    // a small text file next to a scan saying what made it, so scans from
+    // different builds or settings can be told apart later. JSON so the
+    // Python tools can read it too. its own file instead of going in X.json
+    // with the title, since renaming rewrites X.json with just the title
+    // and clearing the name deletes it
+    static func writeInfo(_ info: [String: Any], nextTo url: URL) {
+        var all = info
+        all["version"] = appVersion
+        all["built"] = ISO8601DateFormatter().string(from: appBuilt)
+        guard let data = try? JSONSerialization.data(withJSONObject: all, options: [.prettyPrinted, .sortedKeys]) else { return }
+        try? data.write(to: sibling(url, "info"), options: .atomic)
     }
 
     // label for the list row. uses the file's modified date so we don't

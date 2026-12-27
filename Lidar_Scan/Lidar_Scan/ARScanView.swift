@@ -27,6 +27,10 @@ struct ARScanView: UIViewRepresentable {
         // depth is all we need, and it's only there if we ask for it
         if ARWorldTrackingConfiguration.supportsFrameSemantics(.sceneDepth) {
             config.frameSemantics.insert(.sceneDepth)
+            // averaged over a few frames, only used for hiding dots behind
+            // things. Apple says the raw depth flickers if you show it
+            // directly. the recorder still saves the raw one
+            config.frameSemantics.insert(.smoothedSceneDepth)
         }
 
         let coordinator = context.coordinator
@@ -58,6 +62,8 @@ struct ARScanView: UIViewRepresentable {
         var points = 0
         var frames = 0
         var distance: Float?  // meters to whatever's in the middle of the screen
+        var fps: Double?      // frames ARKit handed us in the last second, should be ~60
+        var thermal = ProcessInfo.ThermalState.nominal  // how hot the phone is
     }
 
     class Coordinator: NSObject, ARSessionDelegate {
@@ -93,9 +99,24 @@ struct ARScanView: UIViewRepresentable {
 
         private var frameCount = 0
 
+        // how many frames ARKit actually hands us each second, to check if
+        // something is slowing it down (should be ~60). goes in the info panel
+        private var lastFPS: Double?
+        private var statsStart = Date()
+        private var statsFrames = 0
+        // every second's rate while recording, for the .info file on save
+        private(set) var recordingFPS: [Double] = []
+        // worst the phone got while recording. a hot phone slows itself down,
+        // which hurts tracking
+        private(set) var worstThermal = ProcessInfo.ThermalState.nominal
+
         // every point kept so far, in world space. ContentView reads this
         // when the save button fires
         private(set) var points: [simd_float3] = []
+        // which way the surface faces at each point, same order as points.
+        // zero if it couldn't be worked out. only used for drawing, scans
+        // still save just the points
+        private(set) var normals: [simd_float3] = []
 
         // splits the world into little cubes and remembers which ones
         // already have a point, so holding the phone still or rescanning
@@ -131,8 +152,12 @@ struct ARScanView: UIViewRepresentable {
         // saw would still count as filled and nothing new would get added
         func reset() {
             points.removeAll()
+            normals.removeAll()
             filledVoxels.removeAll()
+            recordingFPS.removeAll()
+            worstThermal = .nominal
             renderer?.points = points
+            renderer?.normals = normals
             recorder.reset()
         }
 
@@ -150,12 +175,14 @@ struct ARScanView: UIViewRepresentable {
         }
 
         func session(_ session: ARSession, didUpdate frame: ARFrame) {
+            countFrame()
             // info panel, 4 times a second is plenty for numbers. runs while
             // stopped too so the distance shows before you hit record
             if let onStats, Date().timeIntervalSince(lastStats) > 0.25 {
                 lastStats = Date()
                 onStats(ScanStats(points: points.count, frames: recorder.keptCount,
-                                  distance: centerDepth(frame)))
+                                  distance: centerDepth(frame), fps: lastFPS,
+                                  thermal: ProcessInfo.processInfo.thermalState))
             }
 
             // stopped just means skip adding points. the session keeps
@@ -241,10 +268,36 @@ struct ARScanView: UIViewRepresentable {
                     // so flip y and z or every point lands behind the camera.
                     // +0.5 is the middle of the pixel instead of its top left
                     // corner, same spot the brush check above uses
-                    let pixel = simd_float3(Float(x) + 0.5, Float(y) + 0.5, 1)
-                    var cameraSpacePoint = inverseIntrinsics * pixel * depth
-                    cameraSpacePoint.y = -cameraSpacePoint.y
-                    cameraSpacePoint.z = -cameraSpacePoint.z
+                    func cameraPoint(_ px: Int, _ py: Int, _ d: Float) -> simd_float3 {
+                        var p = inverseIntrinsics * simd_float3(Float(px) + 0.5, Float(py) + 0.5, 1) * d
+                        p.y = -p.y
+                        p.z = -p.z
+                        return p
+                    }
+                    let cameraSpacePoint = cameraPoint(x, y, depth)
+
+                    // which way the surface faces here: the points 2 pixels
+                    // left/right and up/down both lie on the surface, so
+                    // crossing the two directions between them points
+                    // straight out of it. skipped (zero) at the image edge
+                    // or across a depth jump, where the neighbors are on
+                    // something else
+                    var normal = simd_float3.zero
+                    if x >= 2, y >= 2, x + 2 < width, y + 2 < height {
+                        func depthAt(_ px: Int, _ py: Int) -> Float {
+                            baseAddress.advanced(by: py * bytesPerRow).assumingMemoryBound(to: Float32.self)[px]
+                        }
+                        let l = depthAt(x - 2, y), r = depthAt(x + 2, y)
+                        let u = depthAt(x, y - 2), dn = depthAt(x, y + 2)
+                        if max(abs(l - depth), abs(r - depth), abs(u - depth), abs(dn - depth)) < 0.03 {
+                            let across = cameraPoint(x + 2, y, r) - cameraPoint(x - 2, y, l)
+                            let down = cameraPoint(x, y + 2, dn) - cameraPoint(x, y - 2, u)
+                            var n = simd_normalize(simd_cross(across, down))
+                            // the camera's at 0 here, so make it point back toward it
+                            if simd_dot(n, -cameraSpacePoint) < 0 { n = -n }
+                            if !n.x.isNaN { normal = n }
+                        }
+                    }
 
                     // move it into world space so it lands in the same
                     // coordinate system no matter where the phone is
@@ -257,6 +310,9 @@ struct ARScanView: UIViewRepresentable {
                     guard filledVoxels.insert(voxel).inserted else { continue }
 
                     points.append(worldSpacePoint)
+                    // turn it the same way the camera is turned (no slide
+                    // for a direction, so w = 0)
+                    normals.append(simd_make_float3(cameraTransform * simd_float4(normal, 0)))
                     added += 1
                 }
             }
@@ -265,6 +321,40 @@ struct ARScanView: UIViewRepresentable {
 
             // give the renderer the updated list so the new dots show up
             renderer?.points = points
+            renderer?.normals = normals
+        }
+    }
+}
+
+extension ARScanView.Coordinator {
+    // called for every frame ARKit gives us. once a second works out the
+    // rate, and while recording keeps it and the phone's temperature for
+    // the .info file
+    fileprivate func countFrame() {
+        statsFrames += 1
+        let elapsed = Date().timeIntervalSince(statsStart)
+        guard elapsed >= 1 else { return }
+        let fps = Double(statsFrames) / elapsed
+        statsFrames = 0
+        statsStart = Date()
+        let thermal = ProcessInfo.processInfo.thermalState
+        if isRecording {
+            recordingFPS.append(fps)
+            if thermal.rawValue > worstThermal.rawValue { worstThermal = thermal }
+        }
+        lastFPS = fps
+    }
+}
+
+extension ProcessInfo.ThermalState {
+    // nominal and fair are fine, serious and critical mean it's slowing down
+    var name: String {
+        switch self {
+        case .nominal: "cool"
+        case .fair: "warm"
+        case .serious: "hot"
+        case .critical: "very hot"
+        @unknown default: "unknown"
         }
     }
 }
