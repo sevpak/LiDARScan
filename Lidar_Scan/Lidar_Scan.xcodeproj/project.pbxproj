@@ -254,6 +254,7 @@
 				DEVELOPMENT_TEAM = W84D248RP2;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = LiDARScan;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Scans your surroundings using the LIDAR sensor.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -288,6 +289,7 @@
 				DEVELOPMENT_TEAM = W84D248RP2;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_KEY_CFBundleDisplayName = LiDARScan;
 				INFOPLIST_KEY_NSCameraUsageDescription = "Scans your surroundings using the LIDAR sensor.";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;

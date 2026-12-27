@@ -8,7 +8,7 @@
 </head>
 <body>
   <header>
-    <a class="brand" href="{{ url_for('library') }}">Lidar Scans</a>
+    <a class="brand" href="{{ url_for('library') }}">LiDARScan</a>
     {% if session.user_id %}
       <form method="post" action="{{ url_for('logout') }}">
         <span class="muted">{{ session.email }}</span>
