@@ -50,6 +50,9 @@ def create_app(data_dir):
     # big meshes can be tens of MB, this is just so nobody fills the disk
     # with one request
     app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
+    # closed unless SIGNUPS=open is in /etc/scan-server/env, so randoms
+    # can't make accounts and fill the VM
+    app.config["SIGNUPS_OPEN"] = os.environ.get("SIGNUPS") == "open"
     os.makedirs(data_dir, exist_ok=True)
     db_path = os.path.join(data_dir, "scans.db")
     with sqlite3.connect(db_path) as con:
@@ -104,6 +107,8 @@ def create_app(data_dir):
 
     @app.post("/api/signup")
     def api_signup():
+        if not app.config["SIGNUPS_OPEN"]:
+            return jsonify(error="sign ups are closed"), 403
         email, password = credentials()
         if not email or not password:
             return jsonify(error="email and password needed"), 400
@@ -249,6 +254,8 @@ def create_app(data_dir):
 
     @app.route("/signup", methods=["GET", "POST"])
     def signup():
+        if not app.config["SIGNUPS_OPEN"]:
+            abort(404)
         def check(email, password):
             if not email or not password:
                 return None, "email and password needed"

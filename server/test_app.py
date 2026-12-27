@@ -25,6 +25,7 @@ class Base(unittest.TestCase):
         self.dir = tempfile.mkdtemp()
         self.app = create_app(self.dir)
         self.app.testing = True
+        self.app.config["SIGNUPS_OPEN"] = True
         self.c = self.app.test_client()
 
     def rows(self, sql):
@@ -189,6 +190,17 @@ class PullTests(Base):
             r = self.c.get(url, headers=self.auth("nope"))
             self.assertEqual(r.status_code, 401, url)
             self.assertIsNotNone(r.get_json())
+
+
+class ClosedSignupTests(Base):
+    def test_signups_closed(self):
+        self.app.config["SIGNUPS_OPEN"] = False
+        r = self.c.post("/api/signup", json={"email": "a@b.com", "password": "pw"})
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.c.get("/signup").status_code, 404)
+        self.assertEqual(self.c.post("/signup", data={"email": "a@b.com", "password": "pw"}).status_code, 404)
+        self.assertNotIn("Sign up", self.c.get("/login").get_data(as_text=True))
+        self.assertEqual(self.rows("SELECT * FROM users"), [])
 
 
 class SiteTests(Base):
